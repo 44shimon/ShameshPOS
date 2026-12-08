@@ -103,6 +103,8 @@ public partial class AdministrationViewModel : ObservableObject, IKeyboardHandle
     {
         if (CurrentSection?.Import is { } import)
             return import.HandleKey(key, textInputFocused);
+        if (CurrentSection?.Bulk is { } bulk)
+            return bulk.HandleKey(key, textInputFocused);
         if (key == Key.Escape)
         {
             BackCommand.Execute(null);

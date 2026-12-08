@@ -158,7 +158,7 @@ public class ReportIntegrationTests : PostgresTestBase
         {
             ["ConnectionStrings:ShmeshPos"] = db.Database.GetConnectionString(),
         }).Build();
-        var backups = new BackupService(config, Options.Create(new BackupOptions { Folder = folder }), Session,
+        var backups = new BackupService(config, DbFactory, Options.Create(new BackupOptions { Folder = folder }), Session,
             TimeProvider.System, NullLogger<BackupService>.Instance);
         if (backups.FindPgDump() is null) return; // PostgreSQL client tools not installed on this machine.
 
@@ -170,6 +170,14 @@ public class ReportIntegrationTests : PostgresTestBase
             Assert.True(result.SizeBytes > 1000);
             Assert.Equal("PGDMP", System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(result.Path)[..5])); // custom-format header
             Assert.Equal(result.Path, backups.LastBackup()!.Path);
+
+            // The backup is noted in the database, so registers without the database tools know one exists.
+            var recorded = await backups.LastRecordedBackupUtcAsync();
+            Assert.NotNull(recorded);
+            Assert.InRange(recorded.Value, DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow.AddMinutes(1));
+
+            var before = await backups.BackupBeforeAsync("a test change");
+            Assert.True(File.Exists(before.Path));
             Assert.Empty(Directory.GetFiles(folder, "*.partial"));
         }
         finally

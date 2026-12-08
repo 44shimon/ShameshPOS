@@ -78,6 +78,9 @@ public partial class ReportsViewModel : ObservableObject, IKeyboardHandler
     public bool HasSelectedSale => SelectedSale is not null;
     [ObservableProperty] private IReadOnlyList<string> _receiptLines = [];
 
+    /// <summary>The store's receipt picture (PNG bytes), shown above the receipt preview as it prints.</summary>
+    [ObservableProperty] private byte[]? _receiptLogo;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasShifts))]
     private IReadOnlyList<ShiftRowViewModel> _shifts = [];
@@ -191,10 +194,15 @@ public partial class ReportsViewModel : ObservableObject, IKeyboardHandler
         foreach (var r in Sales) r.IsSelected = r == row;
         SelectedSale = row;
         ReceiptLines = [];
+        ReceiptLogo = null;
         if (row is null) return;
         try
         {
-            ReceiptLines = await _receipts.FormatSaleAsync(row.Sale.Id);
+            var lines = await _receipts.FormatSaleAsync(row.Sale.Id);
+            var logo = await _receipts.GetReceiptLogoAsync();
+            if (SelectedSale != row) return; // another sale was picked while this one loaded
+            ReceiptLines = lines;
+            ReceiptLogo = logo;
         }
         catch (Exception ex)
         {

@@ -94,6 +94,7 @@ public partial class App : Application, IApplicationControl
         builder.Services.Configure<DatabaseOptions>(builder.Configuration.GetSection(DatabaseOptions.SectionName));
         builder.Services.Configure<SeedOptions>(builder.Configuration.GetSection(SeedOptions.SectionName));
         builder.Services.Configure<BackupOptions>(builder.Configuration.GetSection(BackupOptions.SectionName));
+        builder.Services.Configure<UpdateOptions>(builder.Configuration.GetSection(UpdateOptions.SectionName));
 
         var connectionString = builder.Configuration.GetConnectionString(DbConfigurator.ConnectionStringName);
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -127,6 +128,18 @@ public partial class App : Application, IApplicationControl
         builder.Services.AddSingleton<IBackupService>(sp => sp.GetRequiredService<BackupService>());
         builder.Services.AddHostedService<DailyBackupScheduler>();
         builder.Services.AddSingleton<IFileDialogService, FileDialogService>();
+        builder.Services.AddSingleton<IRegisterState, RegisterState>();
+        builder.Services.AddSingleton<IBulkUpdateService, BulkUpdateService>();
+        builder.Services.AddSingleton<IInstallerLauncher, InstallerLauncher>();
+        builder.Services.AddSingleton<IUpdateService>(sp => new UpdateService(
+            new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(30) },
+            sp.GetRequiredService<IBackupService>(),
+            sp.GetRequiredService<IInstallerLauncher>(),
+            sp.GetRequiredService<IRegisterState>(),
+            sp.GetRequiredService<ISessionService>(),
+            sp.GetRequiredService<IOptions<UpdateOptions>>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<UpdateService>>()));
 
         // UI
         builder.Services.AddSingleton<DialogService>();
@@ -158,6 +171,12 @@ public partial class App : Application, IApplicationControl
         // WPF bindings format with the element's Language (en-US by default), not CurrentCulture.
         FrameworkElement.LanguageProperty.OverrideMetadata(typeof(FrameworkElement),
             new FrameworkPropertyMetadata(XmlLanguage.GetLanguage(culture.IetfLanguageTag)));
+    }
+
+    public void AllowClose(bool allow)
+    {
+        if (MainWindow is MainWindow window)
+            window.AllowClose = allow;
     }
 
     public void ExitApplication()

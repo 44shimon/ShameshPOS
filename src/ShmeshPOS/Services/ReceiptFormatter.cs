@@ -3,8 +3,11 @@ using System.Text;
 
 namespace ShmeshPOS.Services;
 
-/// <summary>Store-wide receipt text. Header lines print centred at the top, footer lines at the bottom.</summary>
-public sealed record ReceiptSettings(IReadOnlyList<string> Header, IReadOnlyList<string> Footer);
+/// <summary>
+/// Store-wide receipt layout. Header lines print centred at the top, footer lines at the bottom.
+/// The optional picture (PNG bytes, see <see cref="Infrastructure.ReceiptLogo"/>) prints above the header.
+/// </summary>
+public sealed record ReceiptSettings(IReadOnlyList<string> Header, IReadOnlyList<string> Footer, byte[]? Logo = null);
 
 /// <summary>
 /// Formats receipts and reports as fixed-width text lines, the native layout of thermal receipt printers

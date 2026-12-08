@@ -112,7 +112,10 @@ Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs
 - **Cash drawer:** if a drawer is plugged into the receipt printer (Administration → Settings, "A cash drawer is
   plugged into this printer"), it opens for cash sales and cash refunds, and from **F3 → 5 Open Drawer**
   ("no sale"). Every opening is logged with who and why. "Open Drawer Now" in Settings tests the cable.
-  The signal is the standard ESC/POS pulse (Epson, Star, Bixolon and compatibles).
+  The signal is the standard ESC/POS pulse (Epson, Star, Bixolon and compatibles), sent straight to the
+  printer as its own small job with nothing to print (as `RAW`, or `XPS_PASS` for version 4 / XPS printer
+  drivers; the log shows which). If a blank slip still comes out with each opening, the printer's Windows
+  driver is feeding or cutting for every job: change that in the printer's Printing preferences.
 
 ## Shifts, discounts, split payments and stock
 
@@ -153,8 +156,9 @@ Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs
 
 - After each sale the Sale Complete message has **Print Receipt** (Enter/Esc still mean Next Customer).
   With **automatic printing** on, the receipt prints straight away and the button reprints it.
-- Administration → Settings: receipt **header** (store name, address, phone) and **footer**, shared by all
-  registers; this register's **receipt printer** (any installed Windows printer; install the printer's
+- Administration → Settings: receipt **picture** (store logo, printed above the header; PNG, JPG, BMP or GIF,
+  shrunk to fit the paper and kept in the database), **header** (store name, address, phone) and **footer**,
+  shared by all registers; this register's **receipt printer** (any installed Windows printer; install the printer's
   Windows driver first, e.g. Epson TM-series or Star TSP) and **automatic printing**; **Print Test Receipt**.
 - Receipts are 42-column text for 80 mm paper, printed as one continuous page so roll printers cut once.
 
@@ -163,6 +167,8 @@ Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs
 - The POS makes a full backup (`pg_dump`, custom format) **once a day** while it runs, to
   `%ProgramData%\ShmeshPOS\backups\shmesh_pos_YYYYMMDD_HHMMSS.backup`, and deletes backups older than 30 days.
   Administration → Settings shows the last backup and has **Back Up Now**.
+- A backup is also made automatically **before every bulk change and before every software update**; if it
+  fails, the change or update does not happen.
 - `pg_dump.exe` is found automatically under `C:\Program Files\PostgreSQL\<version>\bin`; install the
   PostgreSQL command-line tools on the computer that should make backups (normally the server). A computer
   without them logs one warning at start-up and makes no automatic backups. The installer turns the daily backup
@@ -219,9 +225,27 @@ install), and for the database server PostgreSQL 18 and the Microsoft Visual C++
    main-screen items.
 5. **Printer:** install the receipt printer's Windows driver, then pick it in Administration → Settings.
 
-**Updating:** run the new installer. It closes Shmesh POS, stops and updates the database service, keeps the
-settings and the database (unless you tick "Change settings"; even then the database and its password are kept),
-and database changes are applied automatically at the next start.
+**Updating:** use **Administration → Settings → Software update** (below), or run the new installer by hand. It
+closes Shmesh POS, stops and updates the database service, keeps the settings and the database (unless you tick
+"Change settings"; even then the database and its password are kept), and database changes are applied
+automatically at the next start.
+
+### Updating from inside the POS (Administration → Settings → Software update)
+
+- **Check for Updates** shows the installed version and looks up the newest release on GitHub
+  (`Update:ReleasesUrl`, by default the latest release of `44shimon/ShameshPOS`). Nothing is ever downloaded or
+  installed by itself: an administrator has to press **Update to x.y.z Now** and confirm.
+- **Update Now** downloads the installer, checks it against the size and SHA-256 that GitHub publishes for the
+  release, **backs up the database**, and only then starts the installer. Windows asks for an administrator's
+  permission; the installer closes the POS, installs, and starts the POS again. If the download is damaged or
+  the backup fails, nothing is installed.
+- It is refused while a sale is in progress on that register, and for cashiers.
+- **Each computer is updated separately, the main computer (database server) first.** A register without the
+  database tools cannot make the backup itself, so it updates only when another computer has made a backup in
+  the last 24 hours (`Update:BackupMaxAgeHours`); updating the main computer first does exactly that.
+- **Publishing an update:** raise `<Version>` in `src/ShmeshPOS/ShmeshPOS.csproj`, run
+  `.\scripts\build-installer.ps1`, and create a GitHub release tagged `v<version>` with
+  `ShmeshPOS-Setup-<version>.exe` attached. Registers see it the next time someone presses Check for Updates.
 
 **Uninstalling** (Settings → Apps) removes the program and the `ShmeshPOS-Database` service but keeps
 `%ProgramData%\ShmeshPOS` (settings, logs, backups and the database itself). Installing again as Database server
@@ -244,8 +268,8 @@ Customers can have a charge account: purchases are charged to the account and pa
 - **Paying off:** F4 → **Take Payment** records cash/card/other paid towards the balance.
 - **Credit limit:** the most a customer may owe. Each customer uses the store default
   (Administration → Settings, initially $50.00) unless they have their own limit. A limit of 0.00 stops charging.
-- **Administration → Customers:** create/edit customers (account numbers are assigned automatically from 1001
-  if left blank), set limits, close accounts, see the account history, and make reasoned balance adjustments.
+- **Administration → Customers:** create/edit customers with name, phone, address, email and notes (account
+  numbers are assigned automatically from 1001 if left blank), set limits, close accounts, see the account history, and make reasoned balance adjustments.
 - Every charge, payment and adjustment is a row in `customer_transactions` with the balance it left, the user
   and the terminal, so the balance always equals the sum of the history. Charges lock the customer row inside
   the sale transaction, so two registers can't both spend the same available credit.
@@ -271,6 +295,24 @@ reason; these rows are skipped). The import then runs in one transaction.
   their history); existing customers' balances are never changed by an import.
 - Importing the same file twice changes nothing the second time.
 - Tip: format barcode/code columns as **Text** in Excel so leading zeros are kept.
+
+## Changing many products or customers at once
+
+Two ways, both in Administration → Products and → Customers:
+
+- **Tick rows, then Change Ticked…** Tick the box on each row (or **Tick All Shown** after filtering; ticks are
+  kept while you change the filter), then choose what to change. Everything left unticked in the window stays as
+  it is on each record.
+  - Products: category, price (set one price, or raise/lower every price by a percentage, rounded to the cent),
+    tax rate, enabled/disabled.
+  - Customers: credit limit (one amount, or back to the store default), account open/closed.
+
+  A confirmation lists the changes and how many records they apply to. **The database is backed up first; if the
+  backup cannot be made, nothing is changed.** The backup needs the database tools, so do bulk changes on the main
+  computer. All records are saved together, and each change is written to the log.
+- **Export…** saves the rows currently shown as a CSV file with the same headings Import understands. Edit it in
+  Excel, save, and bring it back with **Import…**, which previews every change before saving. An export imported
+  back unedited changes nothing.
 
 ## Administration (F3 → 8)
 

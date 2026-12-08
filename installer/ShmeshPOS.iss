@@ -522,8 +522,20 @@ begin
       mbError, MB_OK);
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+{ True when the POS started this setup from its own Update button (ShmeshPOS-Setup.exe ... /RESTARTPOS=1). }
+function StartedByPos: Boolean;
 begin
+  Result := ExpandConstant('{param:RESTARTPOS|0}') = '1';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  { After an update started from the POS, open the POS again as the Windows user who was running it (never
+    as the administrator who approved the update), once the database is back up. }
+  if (CurStep = ssDone) and StartedByPos and ((not IsServer) or DbReady) then
+    ExecAsOriginalUser(ExpandConstant('{app}\{#AppExe}'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
   if CurStep <> ssPostInstall then
     Exit;
   if IsServer then

@@ -5,7 +5,7 @@
     <StackPanel>
         <TextBlock Text="{Binding ErrorMessage}" Style="{StaticResource ErrorText}" TextAlignment="Left" Margin="0,0,0,10"
                    Visibility="{Binding ErrorMessage, Converter={StaticResource NullToVisibility}}" />
-        <TextBlock Text="{Binding StatusMessage}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource SuccessDarkBrush}" Margin="0,0,0,10"
+        <TextBlock Text="{Binding StatusMessage}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource SuccessDarkBrush}" Margin="0,0,0,10" TextWrapping="Wrap"
                    Visibility="{Binding StatusMessage, Converter={StaticResource NullToVisibility}}" />
         <UniformGrid Columns="2">
             <Button Content="Undo Changes" Style="{StaticResource PosButton}" Margin="0,0,6,0" Command="{Binding RevertCommand}"

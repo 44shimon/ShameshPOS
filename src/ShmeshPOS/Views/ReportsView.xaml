@@ -400,7 +400,12 @@
                         </Button>
                         <Border Background="White" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Padding="16,14">
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
-                                <ItemsControl ItemsSource="{Binding ReceiptLines}" ItemTemplate="{StaticResource PaperLine}" />
+                                <StackPanel HorizontalAlignment="Left">
+                                    <Image Source="{Binding ReceiptLogo, TargetNullValue={x:Null}}" MaxWidth="272" MaxHeight="150" Stretch="Uniform" Margin="0,0,0,8"
+                                           HorizontalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"
+                                           Visibility="{Binding ReceiptLogo, Converter={StaticResource NullToVisibility}}" />
+                                    <ItemsControl ItemsSource="{Binding ReceiptLines}" ItemTemplate="{StaticResource PaperLine}" />
+                                </StackPanel>
                             </ScrollViewer>
                         </Border>
                     </DockPanel>

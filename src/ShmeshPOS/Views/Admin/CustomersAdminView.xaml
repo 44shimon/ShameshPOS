@@ -14,7 +14,7 @@
             <admin:AdminListHeader DockPanel.Dock="Top" />
             <Border Style="{StaticResource Card}" CornerRadius="12">
                 <DockPanel>
-                    <Grid DockPanel.Dock="Top" Margin="16,10,16,8">
+                    <Grid DockPanel.Dock="Top" Margin="49,10,16,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="100" />
@@ -34,6 +34,10 @@
                                             <MouseBinding MouseAction="LeftClick" CommandParameter="{Binding}"
                                                           Command="{Binding DataContext.SelectCommand, RelativeSource={RelativeSource AncestorType=admin:CustomersAdminView}}" />
                                         </Border.InputBindings>
+                                        <DockPanel>
+                                            <!-- Tick for "Change Ticked…"; clicking the rest of the row opens it in the editor. -->
+                                            <CheckBox DockPanel.Dock="Left" Style="{StaticResource FormCheck}" IsChecked="{Binding IsChecked}" Focusable="False"
+                                                      VerticalAlignment="Center" Margin="0,0,10,0" ToolTip="Tick to change several at once" />
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
@@ -70,6 +74,7 @@
                                                            Visibility="{Binding Item.UsesDefaultLimit, Converter={StaticResource BoolToVisibility}}" />
                                             </StackPanel>
                                         </Grid>
+                                        </DockPanel>
                                     </Border>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding IsSelected}" Value="True">
@@ -114,6 +119,11 @@
                         </Grid>
                         <TextBlock Text="Leave the account number blank to assign the next number automatically." Style="{StaticResource FormHint}" Margin="0,-8,0,14"
                                    Visibility="{Binding IsNew, Converter={StaticResource BoolToVisibility}}" />
+
+                        <StackPanel Style="{StaticResource FormField}">
+                            <TextBlock Text="ADDRESS" Style="{StaticResource FormLabel}" />
+                            <TextBox Style="{StaticResource FormBox}" MaxLength="200" Text="{Binding Address, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
 
                         <StackPanel Style="{StaticResource FormField}">
                             <TextBlock Text="EMAIL" Style="{StaticResource FormLabel}" />

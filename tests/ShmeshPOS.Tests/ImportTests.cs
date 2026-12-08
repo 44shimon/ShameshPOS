@@ -188,16 +188,17 @@ public class ImportIntegrationTests : PostgresTestBase
         var existing = await customers.SaveCustomerAsync(new CustomerInput(0, "A-1", "Ava Stone", null, null, null, null, true));
 
         var table = Table(
-            ["Acct", "First Name", "Last Name", "Mobile", "Credit Limit", "Owes"],
-            [null, "Dana", "Levi", "555-0142", "75", "12.50"],       // new, auto account, opening balance
-            ["A-1", "Ava", "Stone", "555-0100", null, "99"],        // update phone; balance ignored
-            ["B-7", "Ben", "Adler", null, "lots", null],            // bad limit
-            ["B-8", null, null, "555", null, null]);                // no name
+            ["Acct", "First Name", "Last Name", "Mobile", "Credit Limit", "Owes", "Email Address", "Street Address"],
+            [null, "Dana", "Levi", "555-0142", "75", "12.50", "dana@example.com", "12 Main Street"], // new, auto account, opening balance
+            ["A-1", "Ava", "Stone", "555-0100", null, "99", null, "7 Oak Avenue"],  // update phone and address; balance ignored
+            ["B-7", "Ben", "Adler", null, "lots", null, null, null],                // bad limit
+            ["B-8", null, null, "555", null, null, null, null]);                    // no name
 
         var plan = await Importer().PlanCustomersAsync(table);
 
         Assert.Equal([ImportAction.Create, ImportAction.Update, ImportAction.Error, ImportAction.Error], plan.Rows.Select(r => r.Action));
         Assert.Contains("ignored", plan.Rows[1].Detail);
+        Assert.Contains("address → 7 Oak Avenue", plan.Rows[1].Detail);
 
         var result = await Importer().ApplyAsync(plan);
         Assert.Equal(1, result.Created);
@@ -207,6 +208,8 @@ public class ImportIntegrationTests : PostgresTestBase
         var dana = await db.Customers.SingleAsync(c => c.Name == "Dana Levi");
         Assert.Equal("1001", dana.AccountNumber);
         Assert.Equal(75m, dana.CreditLimit);
+        Assert.Equal("12 Main Street", dana.Address);
+        Assert.Equal("dana@example.com", dana.Email);
         Assert.Equal(12.50m, dana.Balance);
         var opening = await db.CustomerTransactions.SingleAsync(t => t.CustomerId == dana.Id);
         Assert.Equal(12.50m, opening.Amount);
@@ -214,6 +217,7 @@ public class ImportIntegrationTests : PostgresTestBase
 
         var ava = await db.Customers.SingleAsync(c => c.Id == existing.Id);
         Assert.Equal("555-0100", ava.Phone);
+        Assert.Equal("7 Oak Avenue", ava.Address);
         Assert.Equal(0m, ava.Balance);
     }
 

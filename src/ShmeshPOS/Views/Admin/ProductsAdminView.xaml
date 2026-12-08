@@ -19,7 +19,7 @@
                        Visibility="{Binding LowStockSummary, Converter={StaticResource NullToVisibility}}" />
             <Border Style="{StaticResource Card}" CornerRadius="12">
                 <DockPanel>
-                    <Grid DockPanel.Dock="Top" Margin="16,10,16,8">
+                    <Grid DockPanel.Dock="Top" Margin="49,10,16,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="130" />
@@ -43,6 +43,10 @@
                                             <MouseBinding MouseAction="LeftClick" CommandParameter="{Binding}"
                                                           Command="{Binding DataContext.SelectCommand, RelativeSource={RelativeSource AncestorType=admin:ProductsAdminView}}" />
                                         </Border.InputBindings>
+                                        <DockPanel>
+                                            <!-- Tick for "Change Ticked…"; clicking the rest of the row opens it in the editor. -->
+                                            <CheckBox DockPanel.Dock="Left" Style="{StaticResource FormCheck}" IsChecked="{Binding IsChecked}" Focusable="False"
+                                                      VerticalAlignment="Center" Margin="0,0,10,0" ToolTip="Tick to change several at once" />
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="18" />
@@ -100,6 +104,7 @@
                                                 </TextBlock.Style>
                                             </TextBlock>
                                         </Grid>
+                                        </DockPanel>
                                     </Border>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding IsSelected}" Value="True">

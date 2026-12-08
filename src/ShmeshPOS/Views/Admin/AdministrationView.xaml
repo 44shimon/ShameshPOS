@@ -114,5 +114,8 @@
 
         <!-- Import overlay of the current tab -->
         <ContentControl Grid.RowSpan="2" Content="{Binding CurrentSection.Import}" Focusable="False" />
+
+        <!-- "Change the ticked records" overlay of the current tab -->
+        <ContentControl Grid.RowSpan="2" Content="{Binding CurrentSection.Bulk}" Focusable="False" />
     </Grid>
 </UserControl>

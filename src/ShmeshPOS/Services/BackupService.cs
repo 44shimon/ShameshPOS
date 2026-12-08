@@ -1,11 +1,14 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using ShmeshPOS.Data;
+using ShmeshPOS.Models;
 using ShmeshPOS.Security;
 
 namespace ShmeshPOS.Services;
@@ -41,6 +44,20 @@ public interface IBackupService
 
     /// <summary>Runs pg_dump now. Throws <see cref="PosException"/> with a readable reason on failure.</summary>
     Task<BackupInfo> BackupNowAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Whether this computer has the PostgreSQL tools a backup needs (normally only the main computer).</summary>
+    bool CanBackupHere { get; }
+
+    /// <summary>
+    /// Makes a backup before a change that touches many records or the whole system (a bulk update, a software
+    /// update). The caller checks the permission for the change itself. Throws <see cref="PosException"/> when no
+    /// backup could be made: the change must then not go ahead.
+    /// </summary>
+    /// <param name="what">The change, as it reads after "before", e.g. "the bulk product update".</param>
+    Task<BackupInfo> BackupBeforeAsync(string what, CancellationToken cancellationToken = default);
+
+    /// <summary>When any computer last backed up the shared database (kept in the database itself), if ever.</summary>
+    Task<DateTime?> LastRecordedBackupUtcAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -49,12 +66,16 @@ public interface IBackupService
 /// </summary>
 public class BackupService(
     IConfiguration configuration,
+    IDbContextFactory<PosDbContext> dbFactory,
     IOptions<BackupOptions> options,
     ISessionService session,
     TimeProvider clock,
     ILogger<BackupService> logger) : IBackupService
 {
     public const string FilePrefix = "shmesh_pos_";
+
+    /// <summary>Store setting holding the UTC time of the newest backup made by any computer.</summary>
+    public const string LastBackupKey = "backup.last_utc";
     private readonly SemaphoreSlim _running = new(1, 1);
 
     public string Folder => options.Value.ResolvedFolder;
@@ -77,6 +98,52 @@ public class BackupService(
         return RunAsync("manual", cancellationToken);
     }
 
+    public bool CanBackupHere => FindPgDump() is not null;
+
+    public Task<BackupInfo> BackupBeforeAsync(string what, CancellationToken cancellationToken = default)
+    {
+        if (session.CurrentUser is null)
+            throw new PosException("Sign in first.");
+        if (!CanBackupHere)
+            throw new PosException($"A backup must be made before {what}, but this computer cannot make one: " +
+                                   "the database tools are only on the main computer. Do this on the main computer.");
+        return RunAsync($"before {what}", cancellationToken);
+    }
+
+    public async Task<DateTime?> LastRecordedBackupUtcAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var value = await db.StoreSettings.AsNoTracking().Where(s => s.Key == LastBackupKey).Select(s => s.Value)
+            .FirstOrDefaultAsync(cancellationToken);
+        return DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time)
+            ? time.ToUniversalTime()
+            : null;
+    }
+
+    /// <summary>Notes the backup in the database so registers that cannot back up know one exists.</summary>
+    private async Task RecordAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var now = clock.GetUtcNow().UtcDateTime;
+            await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+            var setting = await db.StoreSettings.FirstOrDefaultAsync(s => s.Key == LastBackupKey, cancellationToken);
+            if (setting is null)
+            {
+                setting = new StoreSetting { Key = LastBackupKey, Value = "" };
+                db.StoreSettings.Add(setting);
+            }
+            setting.Value = now.ToString("O", CultureInfo.InvariantCulture);
+            setting.UpdatedAt = now;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The backup file itself is fine; only the note for other registers is missing.
+            logger.LogWarning(ex, "The backup was made but could not be recorded in the database");
+        }
+    }
+
     internal async Task<BackupInfo> RunAsync(string reason, CancellationToken cancellationToken)
     {
         if (!await _running.WaitAsync(0, cancellationToken))
@@ -90,6 +157,9 @@ public class BackupService(
             Directory.CreateDirectory(Folder);
             var stamp = clock.GetLocalNow().ToString("yyyyMMdd_HHmmss");
             var file = Path.Combine(Folder, $"{FilePrefix}{stamp}.backup");
+            // Two backups in the same second (e.g. a manual one, then one before an update) keep both files.
+            for (var n = 2; File.Exists(file); n++)
+                file = Path.Combine(Folder, $"{FilePrefix}{stamp}_{n}.backup");
             var partial = file + ".partial";
 
             var start = new ProcessStartInfo(pgDump)
@@ -149,6 +219,7 @@ public class BackupService(
             logger.LogInformation("Backup ({Reason}) written to {File}: {Size:N0} bytes in {Seconds:0.0}s",
                 reason, file, info.Length, watch.Elapsed.TotalSeconds);
             DeleteOldBackups();
+            await RecordAsync(cancellationToken);
             return new BackupInfo(file, info.LastWriteTime, info.Length);
         }
         finally

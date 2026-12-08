@@ -17,4 +17,10 @@ public interface IKeyboardHandler
 public interface IApplicationControl
 {
     void ExitApplication();
+
+    /// <summary>
+    /// Lets Windows close the POS even in kiosk mode (true) or puts the guard back (false). Used while the
+    /// installer replaces the program during a software update.
+    /// </summary>
+    void AllowClose(bool allow);
 }

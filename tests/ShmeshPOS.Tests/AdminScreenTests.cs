@@ -1,0 +1,321 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using ShmeshPOS.Infrastructure;
+using ShmeshPOS.Services;
+using ShmeshPOS.Services.Import;
+using ShmeshPOS.ViewModels;
+using ShmeshPOS.ViewModels.Admin;
+using ShmeshPOS.Views.Admin;
+
+namespace ShmeshPOS.Tests;
+
+/// <summary>
+/// Drives the Administration screens the way an administrator does (tick rows → change them together → export,
+/// check for updates) against a real database, then loads the real XAML with those view models and fails on any
+/// binding that points at a property that does not exist. Set SHMESHPOS_SCREENSHOTS to a folder to keep pictures.
+/// </summary>
+[Collection(PostgresTestBase.CollectionName)]
+public class AdminScreenTests : PostgresTestBase
+{
+    private sealed class FakeDialogs : IDialogService
+    {
+        public List<string> Confirmations { get; } = [];
+        public Task ShowMessageAsync(string title, string message, string okText = "OK") => Task.CompletedTask;
+        public Task<bool> ShowMessageWithActionAsync(string title, string message, string okText, string actionText) => Task.FromResult(false);
+        public Task<string?> PromptAsync(string title, string message, string confirmText, string cancelText = "Cancel", int maxLength = 60) =>
+            Task.FromResult<string?>(null);
+
+        public Task<bool> ConfirmAsync(string title, string message, string confirmText = "Yes", string cancelText = "No")
+        {
+            Confirmations.Add($"{title}\n{message}");
+            return Task.FromResult(true);
+        }
+    }
+
+    private sealed class FakeFiles : IFileDialogService
+    {
+        public string? SavePath { get; set; }
+        public string? PickImportFile(string title) => null;
+        public string? PickImageFile(string title) => null;
+        public string? PickSaveFile(string title, string suggestedName, string filter) => SavePath;
+    }
+
+    private sealed class FakeApp : IApplicationControl
+    {
+        public List<bool> AllowCloseCalls { get; } = [];
+        public void ExitApplication() { }
+        public void AllowClose(bool allow) => AllowCloseCalls.Add(allow);
+    }
+
+    private sealed class FakeUpdates : IUpdateService
+    {
+        public List<string> Calls { get; } = [];
+        public Version InstalledVersion => new(0, 3, 0);
+        public UpdateInfo Latest { get; } = new(new Version(0, 4, 0), "ShmeshPOS-Setup-0.4.0.exe", new Uri("https://downloads.example/setup.exe"), 92_000_000, null);
+
+        public Task<UpdateCheck> CheckAsync(CancellationToken cancellationToken = default)
+        {
+            Calls.Add("check");
+            return Task.FromResult(new UpdateCheck(InstalledVersion, Latest));
+        }
+
+        public Task<PreparedUpdate> PrepareAsync(UpdateInfo update, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+        {
+            Calls.Add("prepare");
+            return Task.FromResult(new PreparedUpdate(update, @"C:\temp\setup.exe", null));
+        }
+
+        public Task<int> InstallAsync(PreparedUpdate prepared, CancellationToken cancellationToken = default)
+        {
+            Calls.Add("install");
+            return Task.FromResult(1223); // as if the Windows permission question was cancelled
+        }
+    }
+
+    private sealed class NoPrinter : IReceiptPrinter
+    {
+        public IReadOnlyList<string> InstalledPrinters() => ["EPSON TM-T20III Receipt"];
+        public void Print(IReadOnlyList<string> lines, string? printerName, string jobName, byte[]? logo = null) { }
+        public void OpenDrawer(string printerName) { }
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 200 && !condition(); i++) await Task.Delay(50);
+        Assert.True(condition(), "The screen did not finish updating in time.");
+    }
+
+    [PostgresFact]
+    public async Task Administrator_ticks_rows_changes_them_together_exports_and_checks_for_updates()
+    {
+        var options = Options.Create(new PosOptions { TerminalName = "TEST-1" });
+        var dialogs = new FakeDialogs();
+        var files = new FakeFiles();
+        var backups = new FakeBackups();
+        var catalog = new CatalogAdminService(DbFactory, Session, TimeProvider.System, NullLogger<CatalogAdminService>.Instance);
+        var stock = new StockService(DbFactory, Session, options, TimeProvider.System, NullLogger<StockService>.Instance);
+        var importer = new ImportService(DbFactory, Session, options, TimeProvider.System, NullLogger<ImportService>.Instance);
+        var bulk = new BulkUpdateService(DbFactory, backups, Session, TimeProvider.System, NullLogger<BulkUpdateService>.Instance);
+        var settings = new SettingsService(DbFactory, Session, TimeProvider.System, NullLogger<SettingsService>.Instance);
+        var customerService = new CustomerService(DbFactory, Session, options, TimeProvider.System, NullLogger<CustomerService>.Instance);
+
+        // ---- Products: tick two rows, raise their prices 10% ----
+        var products = new ProductsAdminViewModel(catalog, stock, Session, importer, bulk, files, dialogs, NullLogger<ProductsAdminViewModel>.Instance);
+        await products.LoadAsync();
+        Assert.True(products.Rows.Count >= 3);
+        var first = products.Rows[0].Item;
+        var second = products.Rows[1].Item;
+        var third = products.Rows[2].Item;
+
+        Assert.False(products.HasChecked);
+        products.Rows[0].IsChecked = true;
+        products.Rows[1].IsChecked = true;
+        Assert.Equal(2, products.CheckedCount);
+
+        // Ticks are remembered while the list is filtered.
+        products.FilterText = "no product is called this";
+        Assert.Empty(products.Rows);
+        Assert.Equal(2, products.CheckedCount);
+        products.FilterText = "";
+        Assert.Equal(2, products.Rows.Count(r => r.IsChecked));
+
+        await products.OpenBulkCommand.ExecuteAsync(null);
+        var productBulk = Assert.IsType<ProductBulkEditViewModel>(products.Bulk);
+        Assert.Equal("Change 2 products", productBulk.Title);
+
+        // Nothing ticked in the overlay: a clear message, and nothing is asked or saved.
+        await productBulk.ApplyCommand.ExecuteAsync(null);
+        Assert.NotNull(productBulk.ErrorMessage);
+        Assert.Empty(dialogs.Confirmations);
+
+        productBulk.ChangePrice = true;
+        productBulk.PriceMode = 1;
+        productBulk.PriceText = "10";
+        await productBulk.ApplyCommand.ExecuteAsync(null);
+        await WaitForAsync(() => products.Bulk is null && products.StatusMessage is not null);
+
+        Assert.Contains("Price: up 10%", Assert.Single(dialogs.Confirmations));
+        Assert.Contains("backed up first", dialogs.Confirmations[0]);
+        Assert.Equal(["the bulk product update"], backups.Reasons);
+        Assert.StartsWith("Changed 2 of 2.", products.StatusMessage);
+        Assert.False(products.HasChecked);
+        await using (var db = DbFactory.CreateDbContext())
+        {
+            Assert.Equal(decimal.Round(first.Price * 1.10m, 2, MidpointRounding.AwayFromZero), (await db.Products.SingleAsync(p => p.Id == first.Id)).Price);
+            Assert.Equal(decimal.Round(second.Price * 1.10m, 2, MidpointRounding.AwayFromZero), (await db.Products.SingleAsync(p => p.Id == second.Id)).Price);
+            Assert.Equal(third.Price, (await db.Products.SingleAsync(p => p.Id == third.Id)).Price);
+        }
+
+        // ---- Export what the list shows ----
+        var folder = Path.Combine(Path.GetTempPath(), $"shmesh-screens-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            files.SavePath = Path.Combine(folder, "products.csv");
+            products.FilterText = first.Name;
+            var shown = products.Rows.Count;
+            products.ExportCommand.Execute(null);
+            Assert.Equal(shown + 1, File.ReadAllLines(files.SavePath).Length); // heading + the rows shown
+            Assert.StartsWith($"Exported {shown} to", products.StatusMessage);
+            products.FilterText = "";
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        // ---- Customers: tick all shown, close them ----
+        await customerService.SaveCustomerAsync(new CustomerInput(0, null, "Dana Levi", "555-0100", null, null, null, true, "12 Main Street"));
+        await customerService.SaveCustomerAsync(new CustomerInput(0, null, "Sam Cohen", null, null, null, 75m, true));
+        var customers = new CustomersAdminViewModel(customerService, settings, importer, bulk, files, dialogs, NullLogger<CustomersAdminViewModel>.Instance);
+        await customers.LoadAsync();
+        customers.CheckAllShownCommand.Execute(null);
+        Assert.Equal(2, customers.CheckedCount);
+        await customers.OpenBulkCommand.ExecuteAsync(null);
+        var customerBulk = Assert.IsType<CustomerBulkEditViewModel>(customers.Bulk);
+        customerBulk.ChangeLimit = true;
+        customerBulk.LimitMode = 1;
+        customerBulk.LimitText = "120";
+        await customerBulk.ApplyCommand.ExecuteAsync(null);
+        await WaitForAsync(() => customers.Bulk is null && customers.StatusMessage is not null);
+        await using (var db = DbFactory.CreateDbContext())
+            Assert.All(await db.Customers.ToListAsync(), c => Assert.Equal(120m, c.CreditLimit));
+        Assert.Equal(2, backups.Reasons.Count);
+
+        // ---- Settings: check for updates, then update (the fake installer "is cancelled") ----
+        var app = new FakeApp();
+        var updates = new FakeUpdates();
+        var settingsVm = new SettingsAdminViewModel(settings, new NoPrinter(), backups, dialogs, files, updates, app, options,
+            NullLogger<SettingsAdminViewModel>.Instance);
+        await settingsVm.InitializeAsync();
+        Assert.False(settingsVm.CanUpdateNow);
+        await settingsVm.CheckForUpdatesCommand.ExecuteAsync(null);
+        Assert.Equal("Version 0.4.0 is available (88 MB).", settingsVm.UpdateStatus);
+        Assert.True(settingsVm.CanUpdateNow);
+        Assert.Equal("Update to 0.4.0 Now", settingsVm.UpdateNowLabel);
+
+        await settingsVm.UpdateNowCommand.ExecuteAsync(null);
+        Assert.Equal(["check", "prepare", "install"], updates.Calls);
+        Assert.Equal([true, false], app.AllowCloseCalls); // the kiosk guard is lifted for setup and put back when setup did not take over
+        Assert.Contains("was not installed", settingsVm.ErrorMessage);
+        Assert.Contains("backed up first", dialogs.Confirmations[^1]);
+
+        // ---- The real XAML with these view models ----
+        customers.Rows[0].IsChecked = true;
+        products.Rows[0].IsChecked = true;
+        var freshProductBulk = new ProductBulkEditViewModel([first, second], await catalog.GetCategoriesAsync(), bulk, dialogs, NullLogger.Instance)
+        {
+            ChangeCategory = true, ChangePrice = true, PriceMode = 1, PriceText = "5", ChangeTax = true, TaxPercentText = "8.875", ChangeStatus = true,
+        };
+        var freshCustomerBulk = new CustomerBulkEditViewModel([.. customers.Rows.Select(r => r.Item.Customer)], 50m, bulk, dialogs, NullLogger.Instance)
+        {
+            ChangeLimit = true, LimitMode = 1, LimitText = "75.00", ChangeStatus = true,
+        };
+
+        var bindingErrors = RenderScreens(
+            ("products", () => new ProductsAdminView { DataContext = products }),
+            ("products-bulk", () => new BulkEditView { DataContext = freshProductBulk }),
+            ("customers", () => new CustomersAdminView { DataContext = customers }),
+            ("customers-bulk", () => new BulkEditView { DataContext = freshCustomerBulk }),
+            ("settings", () => new SettingsAdminView { DataContext = settingsVm }));
+        Assert.True(bindingErrors.Count == 0, string.Join("\n", bindingErrors));
+    }
+
+    private sealed class BindingErrorListener(List<string> errors) : TraceListener
+    {
+        public override void Write(string? message) { }
+
+        public override void WriteLine(string? message)
+        {
+            if (!string.IsNullOrWhiteSpace(message)) errors.Add(message);
+        }
+    }
+
+    /// <summary>Runs what the screen queued for the dispatcher (bindings, deferred layout), for at most a few seconds.</summary>
+    private static void Pump()
+    {
+        var frame = new DispatcherFrame();
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => frame.Continue = false);
+        var timer = new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Send, (_, _) => frame.Continue = false, dispatcher);
+        Dispatcher.PushFrame(frame);
+        timer.Stop();
+    }
+
+    /// <summary>Builds each screen on one STA thread with the application's styles, lays it out, and collects binding errors.</summary>
+    private static List<string> RenderScreens(params (string Name, Func<FrameworkElement> Create)[] screens)
+    {
+        var errors = new List<string>();
+        Exception? failure = null;
+        var screenshots = Environment.GetEnvironmentVariable("SHMESHPOS_SCREENSHOTS");
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                PresentationTraceSources.Refresh();
+                PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Error;
+                PresentationTraceSources.DataBindingSource.Listeners.Add(new BindingErrorListener(errors));
+
+                // Application's constructor queues the real start-up (host, database, main window). These tests only
+                // want the styles, so that queued start-up is cancelled before the dispatcher ever runs it.
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                var queuedByConstructor = new List<DispatcherOperation>();
+                DispatcherHookEventHandler capture = (_, e) => queuedByConstructor.Add(e.Operation);
+                dispatcher.Hooks.OperationPosted += capture;
+                var app = new App();
+                dispatcher.Hooks.OperationPosted -= capture;
+                Assert.NotEmpty(queuedByConstructor);
+                Assert.All(queuedByConstructor, operation => Assert.True(operation.Abort()));
+                app.InitializeComponent(); // styles, converters and view templates from App.xaml
+
+                foreach (var (name, create) in screens)
+                {
+                    var view = create();
+                    var host = new System.Windows.Controls.Border
+                    {
+                        Background = (Brush)app.FindResource("AppBackgroundBrush"),
+                        Padding = new Thickness(20),
+                        Child = view,
+                        Width = 1366,
+                        Height = 768,
+                    };
+                    host.Measure(new Size(1366, 768));
+                    host.Arrange(new Rect(0, 0, 1366, 768));
+                    host.UpdateLayout();
+                    // Let bindings that wait for the dispatcher (and the layout they cause) finish.
+                    Pump();
+                    host.UpdateLayout();
+
+                    if (string.IsNullOrWhiteSpace(screenshots)) continue;
+                    Directory.CreateDirectory(screenshots);
+                    var bitmap = new RenderTargetBitmap(1366, 768, 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(host);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var file = File.Create(Path.Combine(screenshots, name + ".png"));
+                    encoder.Save(file);
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                Dispatcher.CurrentDispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null) throw new InvalidOperationException("A screen could not be loaded: " + failure, failure);
+        return errors;
+    }
+}

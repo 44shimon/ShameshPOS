@@ -102,6 +102,8 @@ public class ImportService(
         ["Account"] = ["Account Number", "Account No", "Account", "Acct", "Customer Number", "Customer ID", "Card", "Card Number", "ID", "Number", "No"],
         ["Phone"] = ["Phone", "Phone Number", "Telephone", "Tel", "Mobile", "Cell"],
         ["Email"] = ["Email", "Email Address", "E-mail", "Mail"],
+        // After Email, so a heading such as "Customer Email Address" is taken as the email first.
+        ["Address"] = ["Address", "Street Address", "Mailing Address", "Home Address", "Street"],
         ["Notes"] = ["Notes", "Note", "Comments", "Comment", "Remarks"],
         ["Limit"] = ["Credit Limit", "Limit", "Max Balance", "Maximum Balance"],
         ["Balance"] = ["Balance", "Opening Balance", "Owes", "Owed", "Amount Due", "Due"],
@@ -331,7 +333,7 @@ public class ImportService(
     // ============================ Customers ============================
 
     private sealed record CustomerChange(
-        int Line, int? ExistingId, string Name, string? AccountNumber, string? Phone, string? Email, string? Notes,
+        int Line, int? ExistingId, string Name, string? AccountNumber, string? Phone, string? Address, string? Email, string? Notes,
         decimal? CreditLimit, decimal? OpeningBalance, bool? IsActive);
 
     public async Task<ImportPlan> PlanCustomersAsync(ImportTable table, CancellationToken cancellationToken = default)
@@ -359,6 +361,7 @@ public class ImportService(
             var name = map.Get(row, "Name") ?? (joinedName.Length > 0 ? joinedName : null);
             var account = ImportValue.Key(map.Get(row, "Account"));
             var phone = map.Get(row, "Phone");
+            var address = map.Get(row, "Address");
             var email = map.Get(row, "Email");
             var notes = map.Get(row, "Notes");
             var label = name ?? (account is null ? "(no name)" : $"#{account}");
@@ -388,6 +391,7 @@ public class ImportService(
             if (account is not null && (account.Length > 20 || !account.All(ch => char.IsLetterOrDigit(ch) || ch == '-')))
                 errors.Add($"account number “{account}” can only use letters, numbers and dashes (up to 20)");
             if (phone?.Length > 30) errors.Add("phone is longer than 30 characters");
+            if (address?.Length > 200) errors.Add("address is longer than 200 characters");
             if (email?.Length > 200) errors.Add("email is longer than 200 characters");
             if (notes?.Length > 500) errors.Add("notes are longer than 500 characters");
 
@@ -417,7 +421,7 @@ public class ImportService(
 
             if (existing is null)
             {
-                var change = new CustomerChange(row.Line, null, name!, account, phone, email, notes, limit, balance is 0 ? null : balance, active);
+                var change = new CustomerChange(row.Line, null, name!, account, phone, address, email, notes, limit, balance is 0 ? null : balance, active);
                 var detail = new List<string> { account is null ? "New · account number assigned automatically" : $"New · account {account}" };
                 if (limit is { } l) detail.Add($"limit {l:C}");
                 if (change.OpeningBalance is { } ob) detail.Add($"opening balance {ob:C}");
@@ -426,10 +430,11 @@ public class ImportService(
                 continue;
             }
 
-            var update = new CustomerChange(row.Line, existing.Id, name!, account, phone, email, notes, limit, null, active);
+            var update = new CustomerChange(row.Line, existing.Id, name!, account, phone, address, email, notes, limit, null, active);
             var diffs = new List<string>();
             if (!string.Equals(existing.Name, update.Name, StringComparison.Ordinal)) diffs.Add($"name → {update.Name}");
             if (phone is not null && phone != existing.Phone) diffs.Add($"phone → {phone}");
+            if (address is not null && address != existing.Address) diffs.Add($"address → {address}");
             if (email is not null && email != existing.Email) diffs.Add($"email → {email}");
             if (notes is not null && notes != existing.Notes) diffs.Add("notes updated");
             if (limit is { } newLimit && newLimit != existing.CreditLimit) diffs.Add($"limit → {newLimit:C}");
@@ -482,6 +487,7 @@ public class ImportService(
                 customer = existing.GetValueOrDefault(id)
                     ?? throw new PosException($"The customer on row {c.Line} was deleted while importing. Run the import again.");
                 if (c.Phone is not null) customer.Phone = c.Phone;
+                if (c.Address is not null) customer.Address = c.Address;
                 if (c.Email is not null) customer.Email = c.Email;
                 if (c.Notes is not null) customer.Notes = c.Notes;
                 if (c.CreditLimit is { } limit) customer.CreditLimit = limit;
@@ -501,6 +507,7 @@ public class ImportService(
                     AccountNumber = account,
                     Name = c.Name,
                     Phone = c.Phone,
+                    Address = c.Address,
                     Email = c.Email,
                     Notes = c.Notes,
                     CreditLimit = c.CreditLimit,
@@ -560,9 +567,9 @@ public class ImportService(
         "Chips,Snacks,1.50,8.875,201,,,yes\r\n";
 
     public string CustomerTemplate() =>
-        "Account Number,Name,Phone,Email,Credit Limit,Balance,Notes\r\n" +
-        "1001,Dana Levi,555-0142,dana@example.com,75.00,12.50,\r\n" +
-        ",Sam Cohen,555-0199,,,0,Account number left blank: assigned automatically\r\n";
+        "Account Number,Name,Phone,Address,Email,Credit Limit,Balance,Notes\r\n" +
+        "1001,Dana Levi,555-0142,12 Main Street,dana@example.com,75.00,12.50,\r\n" +
+        ",Sam Cohen,555-0199,,,,0,Account number left blank: assigned automatically\r\n";
 
     private User Require(Permission permission, string action)
     {

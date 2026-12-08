@@ -29,6 +29,27 @@ public class CustomerAccountIntegrationTests : PostgresTestBase
         new([new SaleLineInput(p.Id, p.Name, p.Price, p.TaxRate, qty)], account.Id, null, customerId);
 
     [PostgresFact]
+    public async Task Customer_address_is_saved_changed_and_cleared()
+    {
+        var saved = await Customers().SaveCustomerAsync(
+            new CustomerInput(0, null, "Dana Levi", "555-0100", null, null, null, true, "  12 Main Street, Springfield  "));
+        Assert.Equal("12 Main Street, Springfield", saved.Address);
+        Assert.Equal("12 Main Street, Springfield", (await Customers().GetCustomersAsync()).Single(c => c.Id == saved.Id).Address);
+
+        var moved = await Customers().SaveCustomerAsync(
+            new CustomerInput(saved.Id, saved.AccountNumber, "Dana Levi", "555-0100", null, null, null, true, "7 Oak Avenue"));
+        Assert.Equal("7 Oak Avenue", moved.Address);
+
+        var ex = await Assert.ThrowsAsync<PosException>(() => Customers().SaveCustomerAsync(
+            new CustomerInput(saved.Id, saved.AccountNumber, "Dana Levi", null, null, null, null, true, new string('x', 201))));
+        Assert.Contains("Address", ex.Message);
+
+        var cleared = await Customers().SaveCustomerAsync(
+            new CustomerInput(saved.Id, saved.AccountNumber, "Dana Levi", "555-0100", null, null, null, true, " "));
+        Assert.Null(cleared.Address);
+    }
+
+    [PostgresFact]
     public async Task Charge_within_default_limit_updates_balance_and_history()
     {
         var (coke, account, _) = await FixturesAsync();

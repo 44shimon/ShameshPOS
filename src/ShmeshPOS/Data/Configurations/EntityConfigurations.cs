@@ -181,6 +181,7 @@ public class CustomerConfiguration : IEntityTypeConfiguration<Customer>
         b.Property(c => c.AccountNumber).HasMaxLength(20);
         b.Property(c => c.Name).HasMaxLength(100);
         b.Property(c => c.Phone).HasMaxLength(30);
+        b.Property(c => c.Address).HasMaxLength(200);
         b.Property(c => c.Email).HasMaxLength(200);
         b.Property(c => c.Notes).HasMaxLength(500);
         b.Property(c => c.Balance).HasPrecision(12, 2);
@@ -217,7 +218,7 @@ public class StoreSettingConfiguration : IEntityTypeConfiguration<StoreSetting>
     {
         b.HasKey(s => s.Key);
         b.Property(s => s.Key).HasMaxLength(100);
-        b.Property(s => s.Value).HasMaxLength(1000);
+        // No length limit: the receipt picture is kept here as base64 text.
     }
 }
 

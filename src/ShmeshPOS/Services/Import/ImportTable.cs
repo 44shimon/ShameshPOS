@@ -179,8 +179,15 @@ public sealed class ColumnMap
     /// <summary>Trimmed cell text, or null when the column is missing or the cell is blank.</summary>
     public string? Get(ImportRow row, string field) =>
         _columns.TryGetValue(field, out var i) && i < row.Cells.Count && !string.IsNullOrWhiteSpace(row.Cells[i])
-            ? row.Cells[i]!.Trim()
+            ? Unguard(row.Cells[i]!.Trim())
             : null;
+
+    /// <summary>
+    /// An exported cell that starts with = + - or @ is written with a leading apostrophe so Excel shows it as
+    /// text instead of running it as a formula (see <see cref="ListExport"/>). Take that apostrophe off again.
+    /// </summary>
+    private static string Unguard(string text) =>
+        text.Length > 1 && text[0] == '\'' && text[1] is '=' or '+' or '-' or '@' ? text[1..] : text;
 
     private static string Normalize(string header) =>
         new(header.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());

@@ -19,7 +19,8 @@ public sealed record CustomerAccount(
 }
 
 public sealed record CustomerInput(
-    int Id, string? AccountNumber, string Name, string? Phone, string? Email, string? Notes, decimal? CreditLimit, bool IsActive);
+    int Id, string? AccountNumber, string Name, string? Phone, string? Email, string? Notes, decimal? CreditLimit, bool IsActive,
+    string? Address = null);
 
 public sealed record AccountPaymentResult(CustomerAccount Account, decimal Amount, string PaymentMethodName);
 
@@ -136,6 +137,8 @@ public partial class CustomerService(
         if (name.Length > 100) throw new PosException("Name must be 100 characters or fewer.");
         var phone = Clean(input.Phone);
         if (phone?.Length > 30) throw new PosException("Phone must be 30 characters or fewer.");
+        var address = Clean(input.Address);
+        if (address?.Length > 200) throw new PosException("Address must be 200 characters or fewer.");
         var email = Clean(input.Email);
         if (email?.Length > 200) throw new PosException("Email must be 200 characters or fewer.");
         var notes = Clean(input.Notes);
@@ -175,6 +178,7 @@ public partial class CustomerService(
         customer.AccountNumber = accountNumber;
         customer.Name = name;
         customer.Phone = phone;
+        customer.Address = address;
         customer.Email = email;
         customer.Notes = notes;
         customer.CreditLimit = input.CreditLimit;
@@ -252,7 +256,7 @@ public partial class CustomerService(
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static string Describe(Customer c) =>
-        $"account={c.AccountNumber}, name={c.Name}, phone={c.Phone}, email={c.Email}, limit={(c.CreditLimit?.ToString("0.00") ?? "default")}, active={c.IsActive}";
+        $"account={c.AccountNumber}, name={c.Name}, phone={c.Phone}, address={c.Address}, email={c.Email}, limit={(c.CreditLimit?.ToString("0.00") ?? "default")}, active={c.IsActive}";
 }
 
 /// <summary>Balance changes shared by sales, account payments and adjustments.</summary>

@@ -78,6 +78,11 @@ namespace ShmeshPOS.Data.Migrations
                         .HasColumnType("character varying(20)")
                         .HasColumnName("account_number");
 
+                    b.Property<string>("Address")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("address");
+
                     b.Property<decimal>("Balance")
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)")
@@ -1040,8 +1045,7 @@ namespace ShmeshPOS.Data.Migrations
 
                     b.Property<string>("Value")
                         .IsRequired()
-                        .HasMaxLength(1000)
-                        .HasColumnType("character varying(1000)")
+                        .HasColumnType("text")
                         .HasColumnName("value");
 
                     b.HasKey("Key")

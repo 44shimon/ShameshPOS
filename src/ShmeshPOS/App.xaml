@@ -80,6 +80,12 @@
             <DataTemplate DataType="{x:Type adminVm:ImportViewModel}">
                 <adminViews:ImportView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type adminVm:ProductBulkEditViewModel}">
+                <adminViews:BulkEditView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type adminVm:CustomerBulkEditViewModel}">
+                <adminViews:BulkEditView />
+            </DataTemplate>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

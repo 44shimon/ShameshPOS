@@ -110,12 +110,22 @@ public partial class ProductsAdminViewModel(
     IStockService stock,
     ISessionService session,
     IImportService importer,
+    IBulkUpdateService bulk,
     IFileDialogService files,
     IDialogService dialogs,
     ILogger<ProductsAdminViewModel> logger)
     : AdminSectionViewModel<Product, ProductEditorViewModel>(dialogs, logger)
 {
     public override bool CanImport => true;
+    public override bool CanBulkEdit => true;
+    public override bool CanExport => true;
+    protected override IFileDialogService Files => files;
+
+    protected override BulkEditViewModel CreateBulkEdit(IReadOnlyList<Product> items) =>
+        new ProductBulkEditViewModel(items, _categories, bulk, Dialogs, Logger);
+
+    protected override (string FileName, string Csv)? CreateExport(IReadOnlyList<Product> items) =>
+        ($"products-{DateTime.Now:yyyy-MM-dd}.csv", ListExport.ProductsCsv(items));
 
     protected override ImportViewModel CreateImport() => new(
         "Import Products",

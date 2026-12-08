@@ -41,6 +41,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         IRefundService refunds,
         IShiftService shifts,
         IApplicationControl app,
+        IRegisterState registerState,
         IOptions<PosOptions> options,
         ILogger<PosViewModel> logger)
     {
@@ -63,6 +64,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         CashierName = session.CurrentUser?.DisplayName ?? "";
 
         ReloadCatalog();
+        registerState.Track(() => !Cart.IsEmpty);
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
         _clockTimer.Tick += (_, _) => OnPropertyChanged(nameof(Now));

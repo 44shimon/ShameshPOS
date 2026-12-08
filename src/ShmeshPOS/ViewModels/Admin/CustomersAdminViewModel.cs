@@ -33,6 +33,7 @@ public partial class CustomerEditorViewModel : EditorViewModel
         _accountNumber = customer?.AccountNumber ?? "";
         _name = customer?.Name ?? "";
         _phone = customer?.Phone ?? "";
+        _address = customer?.Address ?? "";
         _email = customer?.Email ?? "";
         _notes = customer?.Notes ?? "";
         _useDefaultLimit = customer?.CreditLimit is null;
@@ -51,6 +52,7 @@ public partial class CustomerEditorViewModel : EditorViewModel
     [ObservableProperty] private string _accountNumber;
     [ObservableProperty] private string _name;
     [ObservableProperty] private string _phone;
+    [ObservableProperty] private string _address;
     [ObservableProperty] private string _email;
     [ObservableProperty] private string _notes;
 
@@ -81,7 +83,7 @@ public partial class CustomerEditorViewModel : EditorViewModel
             if (string.IsNullOrWhiteSpace(CreditLimitText)) throw new PosException("Enter the customer's credit limit, or use the store default.");
             limit = ParseDecimal(CreditLimitText, "Enter the credit limit as an amount, e.g. 75.00.");
         }
-        return new CustomerInput(Id, AccountNumber, Name, Phone, Email, Notes, limit, IsActive);
+        return new CustomerInput(Id, AccountNumber, Name, Phone, Email, Notes, limit, IsActive, Address);
     }
 
     public (decimal Amount, string Note) ToAdjustment()
@@ -95,16 +97,26 @@ public partial class CustomersAdminViewModel(
     ICustomerService customers,
     ISettingsService settings,
     IImportService importer,
+    IBulkUpdateService bulk,
     IFileDialogService files,
     IDialogService dialogs,
     ILogger<CustomersAdminViewModel> logger)
     : AdminSectionViewModel<CustomerListItem, CustomerEditorViewModel>(dialogs, logger)
 {
     public override bool CanImport => true;
+    public override bool CanBulkEdit => true;
+    public override bool CanExport => true;
+    protected override IFileDialogService Files => files;
+
+    protected override BulkEditViewModel CreateBulkEdit(IReadOnlyList<CustomerListItem> items) =>
+        new CustomerBulkEditViewModel(items.Select(i => i.Customer).ToList(), _defaultLimit, bulk, Dialogs, Logger);
+
+    protected override (string FileName, string Csv)? CreateExport(IReadOnlyList<CustomerListItem> items) =>
+        ($"customers-{DateTime.Now:yyyy-MM-dd}.csv", ListExport.CustomersCsv(items.Select(i => i.Customer)));
 
     protected override ImportViewModel CreateImport() => new(
         "Import Customers",
-        "Name, or First Name + Last Name (required) · Account Number · Phone · Email · Credit Limit · Balance · Notes · Active.\n" +
+        "Name, or First Name + Last Name (required) · Account Number · Phone · Address · Email · Credit Limit · Balance · Notes · Active.\n" +
         "Existing customers are matched by account number (or by name when there is none) and updated. Blank account numbers are assigned automatically. " +
         "Balance becomes the opening balance of new customers; existing balances are never changed by an import.",
         "customer-import-template.csv",
@@ -135,7 +147,8 @@ public partial class CustomersAdminViewModel(
         const StringComparison ic = StringComparison.OrdinalIgnoreCase;
         var c = item.Customer;
         return c.Name.Contains(filter, ic) || c.AccountNumber.Contains(filter, ic)
-               || c.Phone?.Contains(filter, ic) == true || c.Email?.Contains(filter, ic) == true;
+               || c.Phone?.Contains(filter, ic) == true || c.Email?.Contains(filter, ic) == true
+               || c.Address?.Contains(filter, ic) == true;
     }
 
     protected override CustomerEditorViewModel CreateEditor(CustomerListItem? item) => new(item?.Customer, _defaultLimit);

@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ShmeshPOS.Data;
+using ShmeshPOS.Infrastructure;
 using ShmeshPOS.Models;
 using ShmeshPOS.Security;
 
@@ -13,7 +14,7 @@ public sealed record TerminalPrintSettings(string? PrinterName, bool AutoPrint, 
 
 public interface ISettingsService
 {
-    /// <summary>Receipt header/footer text shared by all registers.</summary>
+    /// <summary>Receipt header/footer text and header picture, shared by all registers.</summary>
     Task<ReceiptSettings> GetReceiptSettingsAsync(CancellationToken cancellationToken = default);
     Task SaveReceiptSettingsAsync(ReceiptSettings settings, CancellationToken cancellationToken = default);
 
@@ -40,6 +41,7 @@ public class SettingsService(
     public const string DefaultCreditLimitKey = "customers.default_credit_limit";
     public const string ReceiptHeaderKey = "receipt.header";
     public const string ReceiptFooterKey = "receipt.footer";
+    public const string ReceiptLogoKey = "receipt.logo";
     private const int MaxReceiptLines = 8;
     public const decimal FallbackDefaultCreditLimit = 50.00m;
     public const decimal MaxCreditLimit = 99_999_999.99m;
@@ -65,10 +67,26 @@ public class SettingsService(
     public async Task<ReceiptSettings> GetReceiptSettingsAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var values = await ReadAsync(db, [ReceiptHeaderKey, ReceiptFooterKey], cancellationToken);
+        var values = await ReadAsync(db, [ReceiptHeaderKey, ReceiptFooterKey, ReceiptLogoKey], cancellationToken);
         return new ReceiptSettings(
             values.TryGetValue(ReceiptHeaderKey, out var header) ? SplitLines(header) : ["Shmesh POS"],
-            values.TryGetValue(ReceiptFooterKey, out var footer) ? SplitLines(footer) : ["Thank you!"]);
+            values.TryGetValue(ReceiptFooterKey, out var footer) ? SplitLines(footer) : ["Thank you!"],
+            values.TryGetValue(ReceiptLogoKey, out var logo) ? DecodeLogo(logo) : null);
+    }
+
+    private byte[]? DecodeLogo(string value)
+    {
+        if (value.Length == 0) return null;
+        try
+        {
+            return Convert.FromBase64String(value);
+        }
+        catch (FormatException ex)
+        {
+            // Receipts still print, just without the picture.
+            logger.LogWarning(ex, "The stored receipt picture is damaged and was ignored");
+            return null;
+        }
     }
 
     public async Task SaveReceiptSettingsAsync(ReceiptSettings settings, CancellationToken cancellationToken = default)
@@ -76,12 +94,17 @@ public class SettingsService(
         var admin = RequireSettings();
         var header = CleanLines(settings.Header, "header");
         var footer = CleanLines(settings.Footer, "footer");
+        var logo = settings.Logo is { Length: > 0 } ? settings.Logo : null;
+        if (logo is not null && (!ReceiptLogo.IsPng(logo) || logo.Length > ReceiptLogo.MaxStoredBytes))
+            throw new PosException("The receipt picture could not be saved. Choose the picture again.");
 
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         await WriteAsync(db, ReceiptHeaderKey, string.Join("\n", header), cancellationToken);
         await WriteAsync(db, ReceiptFooterKey, string.Join("\n", footer), cancellationToken);
+        await WriteAsync(db, ReceiptLogoKey, logo is null ? "" : Convert.ToBase64String(logo), cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Admin {AdminId} changed the receipt header/footer", admin.Id);
+        logger.LogInformation("Admin {AdminId} changed the receipt header/footer (picture: {Picture})", admin.Id,
+            logo is null ? "none" : $"{logo.Length / 1024.0:N0} KB");
     }
 
     public async Task<TerminalPrintSettings> GetPrintSettingsAsync(string terminal, CancellationToken cancellationToken = default)

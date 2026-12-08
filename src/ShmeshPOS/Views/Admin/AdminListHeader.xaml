@@ -11,6 +11,9 @@
             <Button DockPanel.Dock="Right" Style="{StaticResource PosButton}" MinHeight="46" FontSize="16" Margin="0,0,10,0"
                     Content="Import…" Command="{Binding OpenImportCommand}"
                     Visibility="{Binding CanImport, Converter={StaticResource BoolToVisibility}}" />
+            <Button DockPanel.Dock="Right" Style="{StaticResource PosButton}" MinHeight="46" FontSize="16" Margin="0,0,10,0"
+                    Content="Export…" Command="{Binding ExportCommand}" ToolTip="Save the list shown below as a spreadsheet (CSV) to edit in Excel and import back"
+                    Visibility="{Binding CanExport, Converter={StaticResource BoolToVisibility}}" />
             <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="{Binding Title}" Style="{StaticResource Heading}" />
                 <TextBlock Style="{StaticResource Muted}"><Run Text="{Binding TotalCount, Mode=OneWay}" /><Run Text=" total" /></TextBlock>
@@ -24,6 +27,18 @@
                 <TextBlock Text="Filter…" FontSize="17" Foreground="#94A3B8" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"
                            Visibility="{Binding FilterText, Converter={StaticResource NullToVisibility}, ConverterParameter=Invert}" />
             </Grid>
+        </DockPanel>
+        <!-- Change several records at once: tick rows, then Change Ticked… -->
+        <DockPanel Margin="0,0,0,10" Visibility="{Binding CanBulkEdit, Converter={StaticResource BoolToVisibility}}">
+            <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" MinHeight="40" FontSize="15" Margin="10,0,0,0"
+                    Content="Change Ticked…" Command="{Binding OpenBulkCommand}" IsEnabled="{Binding HasChecked}" />
+            <Button DockPanel.Dock="Right" Style="{StaticResource PosButton}" MinHeight="40" FontSize="15" Margin="10,0,0,0"
+                    Content="Clear Ticks" Command="{Binding ClearChecksCommand}" IsEnabled="{Binding HasChecked}" />
+            <Button DockPanel.Dock="Right" Style="{StaticResource PosButton}" MinHeight="40" FontSize="15"
+                    Content="Tick All Shown" Command="{Binding CheckAllShownCommand}" />
+            <TextBlock Style="{StaticResource Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                <Run Text="{Binding CheckedText, Mode=OneWay}" FontWeight="SemiBold" /><Run Text="  ·  tick rows to change several at once" />
+            </TextBlock>
         </DockPanel>
     </StackPanel>
 </UserControl>
