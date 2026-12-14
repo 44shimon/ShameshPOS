@@ -56,6 +56,12 @@ public interface IBackupService
     /// <param name="what">The change, as it reads after "before", e.g. "the bulk product update".</param>
     Task<BackupInfo> BackupBeforeAsync(string what, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Makes a backup before a new version changes the database at start-up, when nobody is signed in yet. Throws
+    /// <see cref="PosException"/> when no backup could be made: the database must then be left as it is.
+    /// </summary>
+    Task<BackupInfo> BackupBeforeMigrationAsync(CancellationToken cancellationToken = default);
+
     /// <summary>When any computer last backed up the shared database (kept in the database itself), if ever.</summary>
     Task<DateTime?> LastRecordedBackupUtcAsync(CancellationToken cancellationToken = default);
 }
@@ -108,6 +114,13 @@ public class BackupService(
             throw new PosException($"A backup must be made before {what}, but this computer cannot make one: " +
                                    "the database tools are only on the main computer. Do this on the main computer.");
         return RunAsync($"before {what}", cancellationToken);
+    }
+
+    public Task<BackupInfo> BackupBeforeMigrationAsync(CancellationToken cancellationToken = default)
+    {
+        if (!CanBackupHere)
+            throw new PosException("This computer cannot make a backup: the database tools are only on the main computer.");
+        return RunAsync("before the database update", cancellationToken);
     }
 
     public async Task<DateTime?> LastRecordedBackupUtcAsync(CancellationToken cancellationToken = default)

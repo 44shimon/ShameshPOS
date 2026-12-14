@@ -36,6 +36,9 @@ public abstract class PostgresTestBase : IAsyncLifetime
     private readonly string _maintenanceConnectionString;
     protected readonly SessionService Session = new();
 
+    /// <summary>The backups asked for while the test database was created (none: a new database has nothing to lose).</summary>
+    internal readonly FakeBackups StartupBackups = new();
+
     protected PostgresTestBase()
     {
         var baseConnection = Environment.GetEnvironmentVariable(ConnectionVariable) ?? "Host=localhost";
@@ -59,6 +62,7 @@ public abstract class PostgresTestBase : IAsyncLifetime
             DbFactory,
             Options.Create(new DatabaseOptions { AutoMigrate = true }),
             Options.Create(new SeedOptions { AdminPin = AdminPin, SampleData = true }),
+            StartupBackups,
             TimeProvider.System,
             NullLogger<DatabaseInitializer>.Instance);
         await initializer.InitializeAsync();

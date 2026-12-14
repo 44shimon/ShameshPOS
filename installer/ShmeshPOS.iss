@@ -13,6 +13,11 @@
 ;  - Register only: asks for the database server's details.
 ; Both write %ProgramData%\ShmeshPOS\appsettings.json readable only by administrators, SYSTEM and the POS Windows
 ; account (the file holds the database password). An upgrade keeps that file unless "Change settings" is ticked.
+;
+; Upgrades: setup reads the installed version from the registry. It refuses to put an older version over a newer
+; one (the database has already been updated for the newer one), refuses a PostgreSQL that cannot open the
+; existing data folder, and backs up the existing database with backup-database.ps1 before it stops the service
+; or replaces a file. If that backup fails, setup stops with nothing changed (/NOBACKUP=1 skips the backup).
 ; Uninstalling removes the program and the database service but leaves %ProgramData%\ShmeshPOS (settings, logs,
 ; backups and the database itself) in place.
 
@@ -70,6 +75,8 @@ Name: "startupicon"; Description: "Start Shmesh POS automatically when Windows s
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "setup-database.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
+; Run from {tmp} before anything is installed (see PrepareToInstall).
+Source: "backup-database.ps1"; Flags: dontcopy
 ; Database server only.
 Source: "{#PgSqlDir}\*"; DestDir: "{app}\pgsql"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: IsServer
 Source: "{#DepsDir}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: IsServer
@@ -106,6 +113,8 @@ var
   DbPort: String;
   DbPassword: String;
   DbReady: Boolean;
+  { The Shmesh POS version already installed on this computer; empty when there is none. }
+  PreviousVersion: String;
 
 function DataDir: String;
 begin
@@ -153,11 +162,54 @@ begin
     Result := HasDatabase;
 end;
 
-procedure InitializeWizard;
+{ The installed version comes from the entry Setup itself writes for Windows' list of installed programs. }
+function InitializeSetup: Boolean;
+var
+  Installed, This: Int64;
 begin
+  Result := True;
+  if not RegQueryStringValue(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3C2B1E-8A4D-4E7B-9C21-5D0E7A3F9B42}_is1',
+      'DisplayVersion', PreviousVersion) then
+    PreviousVersion := '';
+  Log('Installed Shmesh POS version: ' + PreviousVersion + ' (this setup: {#AppVersion})');
+
+  { An older program would run against a database the newer one has already updated. }
+  if (PreviousVersion <> '') and StrToVersion(PreviousVersion, Installed) and StrToVersion('{#AppVersion}', This) and
+     (ComparePackedVersion(Installed, This) > 0) then
+  begin
+    MsgBox('Shmesh POS ' + PreviousVersion + ' is installed on this computer. This setup is the older version {#AppVersion}.' + #13#10 + #13#10 +
+      'An older version cannot be installed over a newer one, because the database has already been updated ' +
+      'for version ' + PreviousVersion + '. Nothing was changed.', mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+function Upgrading: Boolean;
+begin
+  Result := (PreviousVersion <> '') and (PreviousVersion <> '{#AppVersion}');
+end;
+
+{ The earlier install's own database tools are still on this computer, so its database can be backed up. }
+function CanBackupDatabase: Boolean;
+begin
+  Result := HasDatabase and FileExists(ExpandConstant('{app}\pgsql\bin\pg_dump.exe'));
+end;
+
+function SkipBackup: Boolean;
+begin
+  Result := ExpandConstant('{param:NOBACKUP|0}') = '1';
+end;
+
+procedure InitializeWizard;
+var
+  Found: String;
+begin
+  Found := 'Settings were found in ' + ConfigFile + '. Keep them when upgrading?';
+  if Upgrading then
+    Found := 'Shmesh POS ' + PreviousVersion + ' is installed and will be updated to {#AppVersion}. ' + Found;
   KeepPage := CreateInputOptionPage(wpSelectTasks,
     'Register settings', 'This computer is already set up.',
-    'Settings were found in ' + ConfigFile + '. Keep them when upgrading?',
+    Found,
     True, False);
   KeepPage.Add('Keep the current settings (recommended)');
   KeepPage.Add('Change settings (the current file is replaced)');
@@ -369,12 +421,81 @@ begin
   Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
 end;
 
-{ An upgrade replaces the database server's files, so stop it first; setup starts it again afterwards. }
+{ The bundled PostgreSQL can only open a data folder made by the same major version (PG_VERSION holds it). }
+function DatabaseVersionProblem: String;
+var
+  Found: AnsiString;
+  Existing, Bundled: String;
+begin
+  Result := '';
+  if not LoadStringFromFile(DataDir + '\pgdata\PG_VERSION', Found) then
+    Exit;
+  Existing := Trim(String(Found));
+  Bundled := '{#PgVersion}';
+  if Pos('.', Bundled) > 0 then
+    Bundled := Copy(Bundled, 1, Pos('.', Bundled) - 1);
+  if Existing <> Bundled then
+    Result := 'The database on this computer was made by PostgreSQL ' + Existing + ', and this setup contains PostgreSQL ' +
+      Bundled + ', which cannot open it.' + #13#10 + #13#10 +
+      'Nothing was changed. The database is in ' + DataDir + '\pgdata.';
+end;
+
+{ Backs up the existing database with the earlier install's tools. Returns the reason when it could not. }
+function BackupDatabase: String;
+var
+  Params, LogFile: String;
+  ResultCode: Integer;
+begin
+  Result := '';
+  if not HasDatabase then
+    Exit;
+  if SkipBackup then
+  begin
+    Log('The database was not backed up: /NOBACKUP=1.');
+    Exit;
+  end;
+  if not CanBackupDatabase then
+  begin
+    { Uninstalled earlier: the tools are gone. Setup does not change the data; the POS backs the database up
+      itself before it updates one from an older version. }
+    Log('The database was not backed up by setup: no earlier database tools in ' + ExpandConstant('{app}\pgsql') + '.');
+    Exit;
+  end;
+
+  WizardForm.PreparingLabel.Caption := 'Backing up the database before anything is changed. This can take a minute...';
+  WizardForm.PreparingLabel.Visible := True;
+  WizardForm.Update;
+
+  ExtractTemporaryFile('backup-database.ps1');
+  ForceDirectories(DataDir + '\logs');
+  LogFile := DataDir + '\logs\setup-database.log';
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\backup-database.ps1') + '"' +
+    ' -PgDir "' + ExpandConstant('{app}\pgsql') + '" -DataDir "' + DataDir + '\pgdata"' +
+    ' -BackupDir "' + DataDir + '\backups" -ServiceName "{#DbService}"' +
+    ' -ExistingConfig "' + ConfigFile + '" -LogFile "' + LogFile + '"';
+  if not Exec(PowerShell, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    Result := 'The database on this computer could not be backed up, so setup stopped before changing anything. ' +
+      'Shmesh POS still works as before.' + #13#10 + #13#10 +
+      'The details are in ' + LogFile + '.' + #13#10 + #13#10 +
+      'Fix the problem and run this setup again. (To install without a backup, which is not recommended, ' +
+      'start setup with /NOBACKUP=1.)';
+  WizardForm.PreparingLabel.Visible := False;
+end;
+
+{ Nothing has been changed yet at this point, so every check that could stop an upgrade belongs here. Then the
+  database is backed up, and only then is its service stopped (an upgrade replaces the server's files; setup
+  starts it again afterwards). }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
   Result := '';
+  if IsServer then
+    Result := DatabaseVersionProblem;
+  if Result = '' then
+    Result := BackupDatabase;
+  if Result <> '' then
+    Exit;
   Exec(PowerShell, '-NoProfile -ExecutionPolicy Bypass -Command "Stop-Service -Name ''{#DbService}'' -ErrorAction SilentlyContinue"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
@@ -553,7 +674,14 @@ end;
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo,
   MemoGroupInfo, MemoTasksInfo: String): String;
 begin
-  Result := MemoDirInfo + NewLine + NewLine;
+  Result := '';
+  if Upgrading then
+    Result := 'Shmesh POS ' + PreviousVersion + ' will be updated to {#AppVersion}.' + NewLine;
+  if CanBackupDatabase and not SkipBackup then
+    Result := Result + 'The database is backed up to ' + DataDir + '\backups before anything is changed.' + NewLine;
+  if Result <> '' then
+    Result := Result + NewLine;
+  Result := Result + MemoDirInfo + NewLine + NewLine;
   if MemoTasksInfo <> '' then
     Result := Result + MemoTasksInfo + NewLine + NewLine;
   if Configuring then

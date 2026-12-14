@@ -62,6 +62,7 @@ Alternatively omit `Password` from the connection string and use a PostgreSQL
 | `Pos:Culture` | `en-US` | Currency formatting |
 | `Pos:MaxFailedLoginAttempts` / `LoginLockoutSeconds` | 5 / 30 | PIN brute-force throttle |
 | `Database:AutoMigrate` | `true` | Apply migrations at start-up |
+| `Database:BackupBeforeMigrate` | `true` | Back up a database from an older version before updating it; without the backup it is not updated |
 | `Seed:AdminPin` | *(empty)* | PIN of the first administrator, used only while the users table is empty |
 | `Seed:SampleData` | `false` | Sample categories/products when the catalog is empty (for demos and testing) |
 | `Backup:Enabled` | `true` | Daily `pg_dump` backup from this computer; skipped with one warning if `pg_dump.exe` isn't installed |
@@ -169,6 +170,10 @@ Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs
   Administration → Settings shows the last backup and has **Back Up Now**.
 - A backup is also made automatically **before every bulk change and before every software update**; if it
   fails, the change or update does not happen.
+- **Upgrades are backed up twice.** The installer backs up an existing database before it stops the database
+  service or replaces any file (`shmesh_pos_<date>_<time>_before-update.backup`, checked by reading it back);
+  if that fails, setup stops and the old version keeps working. Then the first start of the new version backs
+  the database up again before it changes any table, and leaves it untouched if it cannot.
 - `pg_dump.exe` is found automatically under `C:\Program Files\PostgreSQL\<version>\bin`; install the
   PostgreSQL command-line tools on the computer that should make backups (normally the server). A computer
   without them logs one warning at start-up and makes no automatic backups. The installer turns the daily backup
@@ -229,6 +234,17 @@ install), and for the database server PostgreSQL 18 and the Microsoft Visual C++
 closes Shmesh POS, stops and updates the database service, keeps the settings and the database (unless you tick
 "Change settings"; even then the database and its password are kept), and database changes are applied
 automatically at the next start.
+
+What the installer and the POS do to keep the data safe during an update:
+
+- Setup shows the installed version and the one it updates to. It **refuses to install an older version over a
+  newer one**, because the database has already been updated for the newer one.
+- On the main computer, setup **backs up the database first** (see Backups). No backup, no update; the log is
+  `%ProgramData%\ShmeshPOS\logs\setup-database.log`.
+- The new version backs up again before it updates the database's tables. **Update the main computer first and
+  start Shmesh POS there once.** A register without the database tools never updates the database itself: it
+  shows a message and waits (Retry) until the main computer has done it.
+- Setup also refuses a PostgreSQL version that cannot open the existing data folder.
 
 ### Updating from inside the POS (Administration → Settings → Software update)
 

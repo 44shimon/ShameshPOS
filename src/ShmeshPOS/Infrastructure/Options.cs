@@ -30,6 +30,13 @@ public class DatabaseOptions
 
     /// <summary>Apply pending EF Core migrations at start-up.</summary>
     public bool AutoMigrate { get; set; } = true;
+
+    /// <summary>
+    /// Back up a database that already holds data before migrating it, and do not migrate when the backup cannot
+    /// be made. Turn off only where backups are made some other way (e.g. your own PostgreSQL server with no
+    /// database tools on any register).
+    /// </summary>
+    public bool BackupBeforeMigrate { get; set; } = true;
 }
 
 /// <summary>First-run seed data, bound from the "Seed" configuration section.</summary>

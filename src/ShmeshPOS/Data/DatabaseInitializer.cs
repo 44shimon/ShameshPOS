@@ -18,6 +18,7 @@ public class DatabaseInitializer(
     IDbContextFactory<PosDbContext> dbFactory,
     IOptions<DatabaseOptions> databaseOptions,
     IOptions<SeedOptions> seedOptions,
+    IBackupService backups,
     TimeProvider clock,
     ILogger<DatabaseInitializer> logger) : IDatabaseInitializer
 {
@@ -30,6 +31,12 @@ public class DatabaseInitializer(
             var pending = (await db.Database.GetPendingMigrationsAsync(cancellationToken)).ToList();
             if (pending.Count > 0)
             {
+                // A database an older version already used holds the store's data: back it up before changing it.
+                // A brand-new database has no applied migrations and nothing to lose.
+                var applied = (await db.Database.GetAppliedMigrationsAsync(cancellationToken)).ToList();
+                if (applied.Count > 0)
+                    await BackUpBeforeMigratingAsync(applied[^1], cancellationToken);
+
                 logger.LogInformation("Applying {Count} database migration(s): {Migrations}", pending.Count, pending);
                 await db.Database.MigrateAsync(cancellationToken);
             }
@@ -40,6 +47,42 @@ public class DatabaseInitializer(
         await SeedAdministratorAsync(db, cancellationToken);
         if (seedOptions.Value.SampleData)
             await SeedSampleCatalogAsync(db, cancellationToken);
+    }
+
+    /// <summary>
+    /// The database was made by an older version. Nothing in it is changed unless a backup exists first; the
+    /// start-up screen shows the reason and offers Retry.
+    /// </summary>
+    private async Task BackUpBeforeMigratingAsync(string databaseVersion, CancellationToken ct)
+    {
+        if (!databaseOptions.Value.BackupBeforeMigrate)
+        {
+            logger.LogWarning("Updating the database from {DatabaseVersion} without a backup: Database:BackupBeforeMigrate is off", databaseVersion);
+            return;
+        }
+
+        if (!backups.CanBackupHere)
+        {
+            logger.LogError("The database ({DatabaseVersion}) must be updated for this version, but this computer cannot back it up first", databaseVersion);
+            throw new PosException(
+                "The database has to be updated for this version of Shmesh POS, and it is backed up first.\n" +
+                "This computer cannot make the backup.\n\n" +
+                "Update and start Shmesh POS on the main computer (the database server) first, then press Retry here.");
+        }
+
+        try
+        {
+            var backup = await backups.BackupBeforeMigrationAsync(ct);
+            logger.LogInformation("Database ({DatabaseVersion}) backed up to {File} before updating it", databaseVersion, backup.Path);
+        }
+        catch (PosException ex)
+        {
+            logger.LogError(ex, "The backup before updating the database ({DatabaseVersion}) failed; the database was not changed", databaseVersion);
+            throw new PosException(
+                "The database has to be updated for this version of Shmesh POS, but the backup that is made first failed.\n" +
+                "Nothing was changed.\n\n" + ex.Message + "\n\nPress Retry, or see the log in " +
+                System.IO.Path.Combine(App.DataDirectory, "logs") + ".", ex);
+        }
     }
 
     /// <summary>Adds any built-in payment method missing by code, so upgraded databases get new ones too.</summary>

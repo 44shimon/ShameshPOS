@@ -54,5 +54,8 @@ Set-Content -Path $wsb -Encoding UTF8 -Value @"
 
 Write-Host "Opening Windows Sandbox with $($setup.Name) ($([math]::Round($setup.Length / 1MB, 1)) MB)..." -ForegroundColor Cyan
 Write-Host "In the Sandbox: run the installer, choose 'Database server', then start Shmesh POS and log in."
+Write-Host "To test an upgrade: install the previous version first, start it and ring up a sale, then run the new"
+Write-Host "installer. Check that the sale is still in Reports and that C:\ProgramData\ShmeshPOS\backups holds a"
+Write-Host "'..._before-update.backup' file."
 Write-Host "Setup log inside the Sandbox: C:\ProgramData\ShmeshPOS\logs\setup-database.log. Closing the window discards everything."
 Start-Process $wsb

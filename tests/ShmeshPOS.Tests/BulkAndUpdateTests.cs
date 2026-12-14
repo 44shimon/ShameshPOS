@@ -29,6 +29,7 @@ internal sealed class FakeBackups : IBackupService
     public BackupInfo? LastBackup() => null;
     public Task<BackupInfo> BackupNowAsync(CancellationToken cancellationToken = default) => BackupBeforeAsync("manual", cancellationToken);
     public Task<DateTime?> LastRecordedBackupUtcAsync(CancellationToken cancellationToken = default) => Task.FromResult(LastRecordedUtc);
+    public Task<BackupInfo> BackupBeforeMigrationAsync(CancellationToken cancellationToken = default) => BackupBeforeAsync("the database update", cancellationToken);
 
     public async Task<BackupInfo> BackupBeforeAsync(string what, CancellationToken cancellationToken = default)
     {
