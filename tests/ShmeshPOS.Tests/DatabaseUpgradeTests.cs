@@ -116,6 +116,21 @@ public class DatabaseUpgradeTests : PostgresTestBase
     }
 
     [PostgresFact]
+    public async Task A_backup_folder_that_cannot_be_written_is_reported_as_a_failed_backup_not_a_lost_connection()
+    {
+        await DowngradeTo020Async();
+        var backups = new FakeBackups { Error = new UnauthorizedAccessException("Access to the path 'D:\\backups' is denied.") };
+
+        // Anything but a PosException reaches the start-up screen as "Unable to connect to the database".
+        var ex = await Assert.ThrowsAsync<PosException>(() => Initializer(backups).InitializeAsync());
+
+        Assert.Contains("the backup that is made first failed", ex.Message);
+        Assert.Contains("Nothing was changed", ex.Message);
+        Assert.Contains("is denied", ex.Message);
+        Assert.False(await HasAddressColumnAsync());
+    }
+
+    [PostgresFact]
     public async Task A_register_that_cannot_back_up_leaves_the_upgrade_to_the_main_computer()
     {
         await DowngradeTo020Async();

@@ -132,6 +132,12 @@ public class ImportService(
         foreach (var p in products)
             foreach (var key in new[] { p.Code, p.Sku, p.Barcode }.OfType<string>())
                 byKey.TryAdd(key, p);
+        // Each all-digit key as Excel leaves it after reading it as a number ("0123" → "123"), to recognise a file
+        // whose leading zeros are gone. Null marks a number that the keys of two products both turn into.
+        var byZeroless = new Dictionary<string, Product?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in products)
+            foreach (var key in new[] { p.Code, p.Sku, p.Barcode }.Select(ImportValue.WithoutLeadingZeros).OfType<string>().Distinct())
+                byZeroless[key] = byZeroless.TryGetValue(key, out var other) && other?.Id != p.Id ? null : p;
         var byName = products.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
         var categoryNames = new HashSet<string>(categories.Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
@@ -141,6 +147,7 @@ public class ImportService(
         var matchedInFile = new Dictionary<int, int>();
         var rows = new List<ImportPlanRow>();
         var changes = new List<object>();
+        var excelDamagedRows = 0;
 
         foreach (var row in table.Rows)
         {
@@ -188,10 +195,47 @@ public class ImportService(
             {
                 if (byKey.TryGetValue(key, out var hit)) { existing = hit; break; }
             }
+            // A key nobody has may be one whose leading zeros Excel removed. With the same name it is that product;
+            // otherwise the row is refused rather than guessed at, so it cannot become a second copy of the product.
+            var excelDamage = false;
+            if (existing is null)
+            {
+                foreach (var key in new[] { code, sku, barcode }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!byZeroless.TryGetValue(key, out var zeroless)) continue;
+                    if (zeroless is not null && (name is null || string.Equals(zeroless.Name, name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        // The damaged key only says which product this is; it is not written back in any column.
+                        existing = zeroless;
+                        excelDamage = true;
+                        if (string.Equals(code, key, StringComparison.OrdinalIgnoreCase)) code = null;
+                        if (string.Equals(sku, key, StringComparison.OrdinalIgnoreCase)) sku = null;
+                        if (string.Equals(barcode, key, StringComparison.OrdinalIgnoreCase)) barcode = null;
+                        break;
+                    }
+                    errors.Add(zeroless is null
+                        ? $"“{key}” looks like the code or barcode of more than one product with its leading zeros removed by Excel; format that column as Text and put the zeros back"
+                        : $"“{key}” looks like a code or barcode of {zeroless.Name} with its leading zeros removed by Excel; format that column as Text and put the zeros back");
+                }
+            }
             if (existing is null && name is not null && byName.TryGetValue(name, out var sameName))
             {
                 if (sameName.Count == 1) existing = sameName[0];
                 else errors.Add($"{sameName.Count} products are called “{name}”; add a code, SKU or barcode to say which");
+            }
+
+            // A code or barcode that is only the product's own one as Excel rewrote it (leading zeros gone, or
+            // 4.00638E+12) is not a change: the product keeps what it has.
+            if (existing is not null)
+            {
+                if (code is not null && ImportValue.IsExcelNumberOf(code, existing.Code)) { code = null; excelDamage = true; }
+                if (sku is not null && ImportValue.IsExcelNumberOf(sku, existing.Sku)) { sku = null; excelDamage = true; }
+                if (barcode is not null && ImportValue.IsExcelNumberOf(barcode, existing.Barcode)) { barcode = null; excelDamage = true; }
+            }
+            foreach (var (what, value) in new[] { ("code", code), ("SKU", sku), ("barcode", barcode) })
+            {
+                if (value is not null && ImportValue.IsExcelScientific(value))
+                    errors.Add($"{what} “{value}” was turned into a number by Excel; format that column as Text and type it in full");
             }
 
             // Keys must not belong to a different product, in the database or earlier in this file.
@@ -220,6 +264,8 @@ public class ImportService(
             foreach (var key in new[] { code, sku, barcode }.OfType<string>())
                 keysInFile.TryAdd(key, row.Line);
             if (existing is not null) matchedInFile[existing.Id] = row.Line;
+            if (excelDamage) excelDamagedRows++;
+            var damageNote = excelDamage ? " (code or barcode as Excel changed it is ignored)" : "";
 
             if (categoryName is not null && !categoryNames.Contains(categoryName)) newCategories.Add(categoryName);
             if (existing is null && categoryName is null && !categoryNames.Contains(DefaultCategoryName)) newCategories.Add(DefaultCategoryName);
@@ -238,14 +284,16 @@ public class ImportService(
             var diffs = DescribeProductChanges(existing, change);
             if (diffs.Count == 0)
             {
-                rows.Add(new ImportPlanRow(row.Line, existing.Name, ImportAction.Unchanged, "Already up to date."));
+                rows.Add(new ImportPlanRow(row.Line, existing.Name, ImportAction.Unchanged, "Already up to date." + damageNote));
                 continue;
             }
-            rows.Add(new ImportPlanRow(row.Line, existing.Name, ImportAction.Update, string.Join(" · ", diffs)));
+            rows.Add(new ImportPlanRow(row.Line, existing.Name, ImportAction.Update, string.Join(" · ", diffs) + damageNote));
             changes.Add(change);
         }
 
         var notes = new List<string>();
+        if (excelDamagedRows > 0)
+            notes.Add($"{excelDamagedRows} row(s) have a code, SKU or barcode that Excel turned into a number (leading zeros removed, or shown like 4.00638E+12). Those products keep the code and barcode they have.");
         var renames = rows.Count(r => r.Action == ImportAction.Update && r.Detail.Contains("RENAMES"));
         if (renames > 0)
             notes.Add($"{renames} existing product(s) have the same code, SKU or barcode as a row with a different name, and will be RENAMED. Check those rows before importing.");
@@ -346,6 +394,14 @@ public class ImportService(
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var customers = await db.Customers.AsNoTracking().ToListAsync(cancellationToken);
         var byAccount = customers.ToDictionary(c => c.AccountNumber, StringComparer.OrdinalIgnoreCase);
+        // Account numbers as Excel leaves them after reading them as numbers ("000123" → "123"); null when two
+        // accounts both turn into the same number.
+        var byZerolessAccount = new Dictionary<string, Customer?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in customers)
+        {
+            if (ImportValue.WithoutLeadingZeros(c.AccountNumber) is { } zeroless)
+                byZerolessAccount[zeroless] = byZerolessAccount.ContainsKey(zeroless) ? null : c;
+        }
         var byName = customers.GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
@@ -354,6 +410,7 @@ public class ImportService(
         var rows = new List<ImportPlanRow>();
         var changes = new List<object>();
         var ignoredBalances = 0;
+        var excelDamagedRows = 0;
 
         foreach (var row in table.Rows)
         {
@@ -388,7 +445,9 @@ public class ImportService(
 
             if (name is null) errors.Add("name is missing");
             if (name?.Length > 100) errors.Add("name is longer than 100 characters");
-            if (account is not null && (account.Length > 20 || !account.All(ch => char.IsLetterOrDigit(ch) || ch == '-')))
+            if (account is not null && ImportValue.IsExcelScientific(account))
+                errors.Add($"account number “{account}” was turned into a number by Excel; format that column as Text and type it in full");
+            else if (account is not null && (account.Length > 20 || !account.All(ch => char.IsLetterOrDigit(ch) || ch == '-')))
                 errors.Add($"account number “{account}” can only use letters, numbers and dashes (up to 20)");
             if (phone?.Length > 30) errors.Add("phone is longer than 30 characters");
             if (address?.Length > 200) errors.Add("address is longer than 200 characters");
@@ -397,9 +456,26 @@ public class ImportService(
 
             // Match an existing customer: by account number, or (when the file has none) by a unique name.
             Customer? existing = null;
+            var excelDamage = false;
             if (account is not null)
             {
-                byAccount.TryGetValue(account, out existing);
+                // An account number nobody has may be one whose leading zeros Excel removed. With the same name it is
+                // that customer; otherwise the row is refused, so it cannot become a second account for the same person.
+                if (!byAccount.TryGetValue(account, out existing) && byZerolessAccount.TryGetValue(account, out var zeroless))
+                {
+                    if (zeroless is not null && name is not null && string.Equals(zeroless.Name, name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existing = zeroless;
+                        account = zeroless.AccountNumber;
+                        excelDamage = true;
+                    }
+                    else
+                    {
+                        errors.Add(zeroless is null
+                            ? $"account {account} looks like more than one account number with its leading zeros removed by Excel; format that column as Text and put the zeros back"
+                            : $"account {account} looks like account {zeroless.AccountNumber} ({zeroless.Name}) with its leading zeros removed by Excel; format that column as Text and put the zeros back");
+                    }
+                }
                 if (accountsInFile.TryGetValue(account, out var otherLine)) errors.Add($"account {account} is also used on row {otherLine}");
             }
             else if (name is not null && byName.TryGetValue(name, out var sameName))
@@ -446,6 +522,11 @@ public class ImportService(
                 ignoredBalances++;
                 balanceNote = $" (file balance {b2:C} ignored; account shows {existing.Balance:C})";
             }
+            if (excelDamage)
+            {
+                excelDamagedRows++;
+                balanceNote += $" (account number as Excel changed it is ignored; it stays {existing.AccountNumber})";
+            }
 
             if (diffs.Count == 0)
             {
@@ -457,6 +538,8 @@ public class ImportService(
         }
 
         var planNotes = new List<string>();
+        if (excelDamagedRows > 0)
+            planNotes.Add($"{excelDamagedRows} row(s) have an account number whose leading zeros Excel removed. Those customers keep the account number they have.");
         if (map.Has("Balance"))
             planNotes.Add("Balances are recorded as an opening balance for new customers only. Existing customers keep their account balance; use Adjust balance for corrections.");
         if (ignoredBalances > 0)

@@ -310,7 +310,10 @@ reason; these rows are skipped). The import then runs in one transaction.
   assigned automatically. A *Balance* column becomes the **opening balance of new customers** (recorded in
   their history); existing customers' balances are never changed by an import.
 - Importing the same file twice changes nothing the second time.
-- Tip: format barcode/code columns as **Text** in Excel so leading zeros are kept.
+- Tip: format barcode/code columns as **Text** in Excel so leading zeros are kept. If Excel has already turned
+  a code, barcode or account number into a number (`049000000443` saved as `49000000443`, or a long barcode saved
+  as `4.00638E+12`), the preview says so: a record that is otherwise recognised keeps the code it has, and a row
+  that cannot be told apart safely is a **Problem** instead of becoming a second copy.
 
 ## Changing many products or customers at once
 
@@ -325,10 +328,17 @@ Two ways, both in Administration → Products and → Customers:
 
   A confirmation lists the changes and how many records they apply to. **The database is backed up first; if the
   backup cannot be made, nothing is changed.** The backup needs the database tools, so do bulk changes on the main
-  computer. All records are saved together, and each change is written to the log.
+  computer. All records are saved together, and each change is written to the log. The records are read again
+  after the backup and locked while they are saved, so a percentage is applied to the price a product has at that
+  moment, including a price another register saved while the backup was running.
 - **Export…** saves the rows currently shown as a CSV file with the same headings Import understands. Edit it in
   Excel, save, and bring it back with **Import…**, which previews every change before saving. An export imported
   back unedited changes nothing.
+  - Codes, SKUs, barcodes, account numbers, phone numbers and tax rates are written as text cells (`="049000000443"`
+    in the file), so Excel keeps leading zeros, long barcodes and rates such as 8.875% exactly as they are.
+  - The customer file shows each balance under **Balance (not imported)**. It is there to read: Import never
+    takes that column, so a row whose account number you change becomes a new customer who owes nothing, not a
+    second copy of the debt. Use *Adjust balance* to change what a customer owes.
 
 ## Administration (F3 → 8)
 

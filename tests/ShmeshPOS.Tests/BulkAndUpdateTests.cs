@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ShmeshPOS.Infrastructure;
@@ -20,6 +21,9 @@ internal sealed class FakeBackups : IBackupService
     public List<string> Reasons { get; } = [];
     public bool CanBackupHere { get; set; } = true;
     public bool Fail { get; set; }
+
+    /// <summary>Thrown as it is, like a backup folder that cannot be written (not the backup's own PosException).</summary>
+    public Exception? Error { get; set; }
     public DateTime? LastRecordedUtc { get; set; }
 
     /// <summary>Runs at the moment of the backup, to look at the database as the backup would see it.</summary>
@@ -35,6 +39,7 @@ internal sealed class FakeBackups : IBackupService
     {
         if (!CanBackupHere) throw new PosException("This computer cannot make a backup.");
         if (Fail) throw new PosException("The backup failed. See the log for details.");
+        if (Error is not null) throw Error;
         if (OnBackup is not null) await OnBackup();
         Reasons.Add(what);
         return new BackupInfo(Path.Combine(Folder, "shmesh_pos_test.backup"), DateTime.Now, 1234);
@@ -55,8 +60,52 @@ public class ListExportTests
 
         var lines = csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal("Name,Category,Price,Tax Rate,Code,SKU,Barcode,Active,Button Order", lines[0]);
-        Assert.Equal("\"Bagel \"\"Deluxe\"\"\",\"Bakery, fresh\",3.00,8.875,,,049000000443,yes,2", lines[1]);
-        Assert.Equal("'=SUM(A1),\"Bakery, fresh\",1.50,0,,,,no,0", lines[2]); // not run as a formula by Excel
+        // The barcode is written as ="049000000443", so Excel keeps it as text with its leading zero; the tax rate
+        // likewise, because Excel would save a bare 8.875% as 8.88%.
+        Assert.Equal("\"Bagel \"\"Deluxe\"\"\",\"Bakery, fresh\",3.00,\"=\"\"8.875%\"\"\",,,\"=\"\"049000000443\"\"\",yes,2", lines[1]);
+        Assert.Equal("'=SUM(A1),\"Bakery, fresh\",1.50,\"=\"\"0%\"\"\",,,,no,0", lines[2]); // not run as a formula by Excel
+    }
+
+    [Fact]
+    public void A_tax_rate_below_one_percent_is_exported_so_that_it_reads_back_as_the_same_rate()
+    {
+        var csv = ListExport.ProductsCsv([new Product { Name = "Low Tax", Price = 1m, TaxRate = 0.005m }]);
+        Assert.Equal("\"=\"\"0.5%\"\"\"", csv.Split("\r\n")[1].Split(',')[3]);
+
+        // As the import reads that cell, straight from the file or after Excel has saved it as plain 0.5%.
+        var map = ColumnMap.Build(["Tax Rate"], new Dictionary<string, string[]> { ["Tax"] = ["Tax Rate"] });
+        var cell = map.Get(new ImportRow(2, ["=\"0.5%\""]), "Tax");
+        Assert.Equal("0.5%", cell);
+        Assert.True(ImportValue.TryTaxRate(cell!, out var rate));
+        Assert.Equal(0.005m, rate); // a bare "0.5" would have come back as 50%
+    }
+
+    [Theory]
+    [InlineData("49000000443", "049000000443", true)]              // leading zero dropped
+    [InlineData("4.00638E+12", "4006381333931", true)]              // 13 digits shown with 6
+    [InlineData("1.2345678901234568E+18", "1234567890123456789", true)]
+    [InlineData("4.00638E+12", "4006399999999", false)]             // a different barcode
+    [InlineData("049000000443", "049000000443", false)]             // untouched
+    [InlineData("124", "0123", false)]
+    [InlineData("12345", "A-012345", false)]                        // Excel leaves text alone
+    public void A_code_that_excel_turned_into_a_number_is_recognised(string inFile, string stored, bool damaged) =>
+        Assert.Equal(damaged, ImportValue.IsExcelNumberOf(inFile, stored));
+
+    [Fact]
+    public void Text_cells_are_unwrapped_and_columns_marked_not_imported_are_never_read()
+    {
+        var map = ColumnMap.Build(["Name", "Barcode", "Phone", "Balance (not imported)"], new Dictionary<string, string[]>
+        {
+            ["Name"] = ["Name"],
+            ["Barcode"] = ["Barcode"],
+            ["Phone"] = ["Phone"],
+            ["Balance"] = ["Balance", "Opening Balance"],
+        });
+        var row = new ImportRow(2, ["Coke", "=\"049000000443\"", "=\"'+1 555 0100\"", "250.00"]);
+
+        Assert.Equal("049000000443", map.Get(row, "Barcode"));
+        Assert.Equal("+1 555 0100", map.Get(row, "Phone"));
+        Assert.False(map.Has("Balance"));
     }
 
     [Fact]
@@ -69,9 +118,42 @@ public class ListExportTests
         ]);
 
         var lines = csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal("Account Number,Name,Phone,Address,Email,Credit Limit,Balance,Notes,Active", lines[0]);
-        Assert.Equal("1001,Dana Levi,'+1 555 0100,\"12 Main St, Apt 4\",,,-2.50,,yes", lines[1]);
-        Assert.Equal("A-7,Sam Cohen,,,,75.00,0.00,,no", lines[2]);
+        Assert.Equal("Account Number,Name,Phone,Address,Email,Credit Limit,Balance (not imported),Notes,Active", lines[0]);
+        Assert.Equal("\"=\"\"1001\"\"\",Dana Levi,\"=\"\"'+1 555 0100\"\"\",\"12 Main St, Apt 4\",,,-2.50,,yes", lines[1]);
+        Assert.Equal("\"=\"\"A-7\"\"\",Sam Cohen,,,,75.00,0.00,,no", lines[2]);
+    }
+}
+
+public class BackupCleanupTests
+{
+    [Fact]
+    public void An_old_backup_that_cannot_be_deleted_is_left_and_does_not_fail_the_backup()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"shmesh-backups-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        var locked = Path.Combine(folder, "shmesh_pos_20200101_010101.backup");
+        var old = Path.Combine(folder, "shmesh_pos_20200102_010101.backup");
+        var recent = Path.Combine(folder, "shmesh_pos_recent.backup");
+        try
+        {
+            foreach (var file in new[] { locked, old, recent }) File.WriteAllText(file, "backup");
+            foreach (var file in new[] { locked, old }) File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-90));
+            File.SetAttributes(locked, FileAttributes.ReadOnly);   // deleting it throws UnauthorizedAccessException, not IOException
+
+            var service = new BackupService(new ConfigurationBuilder().Build(), null!,
+                Options.Create(new BackupOptions { Folder = folder, KeepDays = 30 }), new SessionService(), TimeProvider.System,
+                NullLogger<BackupService>.Instance);
+            service.DeleteOldBackups();
+
+            Assert.True(File.Exists(locked));
+            Assert.False(File.Exists(old));     // the one it could delete is still tidied away
+            Assert.True(File.Exists(recent));
+        }
+        finally
+        {
+            File.SetAttributes(locked, FileAttributes.Normal);
+            Directory.Delete(folder, recursive: true);
+        }
     }
 }
 
@@ -137,6 +219,46 @@ public class BulkUpdateTests : PostgresTestBase
         var kept = await db.Products.SingleAsync(p => p.Id == untouched.Id);
         Assert.Equal(5.00m, kept.Price);
         Assert.True(kept.IsActive);
+    }
+
+    [PostgresFact]
+    public async Task A_price_saved_on_another_register_during_the_backup_is_built_on_not_overwritten()
+    {
+        var (a, b, _) = await ThreeProductsAsync();
+
+        // While the backup runs, someone else reprices A from 1.99 to 3.00.
+        _backups.OnBackup = async () =>
+        {
+            await using var other = DbFactory.CreateDbContext();
+            (await other.Products.SingleAsync(p => p.Id == a.Id)).Price = 3.00m;
+            await other.SaveChangesAsync();
+        };
+
+        var result = await Bulk().UpdateProductsAsync([a.Id, b.Id], new ProductBulkChange(Price: new PriceChange(PriceChangeKind.Percent, 10m)));
+
+        Assert.Equal(2, result.Changed);
+        await using var db = DbFactory.CreateDbContext();
+        Assert.Equal(3.30m, (await db.Products.SingleAsync(p => p.Id == a.Id)).Price);   // 10% on 3.00, not 2.19 from the old 1.99
+        Assert.Equal(11.00m, (await db.Products.SingleAsync(p => p.Id == b.Id)).Price);
+    }
+
+    [PostgresFact]
+    public async Task A_product_deleted_during_the_backup_stops_the_update_and_nothing_is_changed()
+    {
+        var (a, b, _) = await ThreeProductsAsync();
+        _backups.OnBackup = async () =>
+        {
+            await using var other = DbFactory.CreateDbContext();
+            other.Products.Remove(await other.Products.SingleAsync(p => p.Id == b.Id));
+            await other.SaveChangesAsync();
+        };
+
+        var ex = await Assert.ThrowsAsync<PosException>(() =>
+            Bulk().UpdateProductsAsync([a.Id, b.Id], new ProductBulkChange(Price: new PriceChange(PriceChangeKind.SetTo, 99m))));
+
+        Assert.Contains("Nothing was changed", ex.Message);
+        await using var db = DbFactory.CreateDbContext();
+        Assert.Equal(1.99m, (await db.Products.SingleAsync(p => p.Id == a.Id)).Price);
     }
 
     [PostgresFact]
@@ -277,6 +399,111 @@ public class BulkUpdateTests : PostgresTestBase
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    [PostgresFact]
+    public async Task A_low_tax_rate_and_long_barcodes_survive_the_trip_through_a_file()
+    {
+        var category = (await Catalog().GetCategoriesAsync())[0];
+        await Catalog().SaveProductAsync(new ProductInput(0, "Half Percent", category.Id, "007", null, "4006381333931", 2.00m, 0.005m, 0, true));
+        var products = (await Catalog().GetProductsAsync()).Where(p => p.Name == "Half Percent").ToList();
+
+        var path = Path.Combine(Path.GetTempPath(), $"shmesh-export-{Guid.NewGuid():N}.csv");
+        File.WriteAllText(path, ListExport.ProductsCsv(products), new UTF8Encoding(true));
+        try
+        {
+            var plan = await Importer().PlanProductsAsync(ImportTable.Read(path));
+            Assert.Equal(ImportAction.Unchanged, Assert.Single(plan.Rows).Action);   // 0.5% did not come back as 50%
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [PostgresFact]
+    public async Task Codes_and_barcodes_that_excel_turned_into_numbers_are_not_taken_as_changes()
+    {
+        var category = (await Catalog().GetCategoriesAsync())[0];
+        await Catalog().SaveProductAsync(new ProductInput(0, "Zero Cola", category.Id, "B-9", null, "049000000443", 2.00m, 0m, 0, true));
+        await Catalog().SaveProductAsync(new ProductInput(0, "Long Bar", category.Id, null, null, "4006381333931", 1.00m, 0m, 0, true));
+        await Catalog().SaveProductAsync(new ProductInput(0, "Only Barcode", category.Id, null, null, "012345678905", 4.00m, 0m, 0, true));
+
+        // The file as Excel saves it when the columns were read as numbers, with one price edited on the way.
+        var plan = await Importer().PlanProductsAsync(ImportTable.FromRows("products.csv",
+        [
+            ["Name", "Price", "Code", "Barcode"],
+            ["Zero Cola", "2.50", "B-9", "49000000443"],
+            ["Long Bar", "1.00", null, "4.00638E+12"],
+            ["Only Barcode", "4.00", null, "12345678905"],
+            ["Renamed Barcode", "4.00", null, "12345678905"],     // would otherwise become a second product
+            ["Brand New", "3.00", null, "5.01234E+12"],           // nothing to compare it with: refused
+        ]));
+
+        Assert.Equal([ImportAction.Update, ImportAction.Unchanged, ImportAction.Unchanged, ImportAction.Error, ImportAction.Error],
+            plan.Rows.Select(r => r.Action));
+        Assert.Contains("price", plan.Rows[0].Detail);
+        Assert.DoesNotContain("barcode →", plan.Rows[0].Detail);
+        Assert.Contains("leading zeros", plan.Rows[3].Detail);
+        Assert.Contains("turned into a number by Excel", plan.Rows[4].Detail);
+        Assert.Contains(plan.Notes, n => n.Contains("Excel turned into a number"));
+
+        await Importer().ApplyAsync(plan);
+        await using var db = DbFactory.CreateDbContext();
+        var cola = await db.Products.SingleAsync(p => p.Name == "Zero Cola");
+        Assert.Equal(2.50m, cola.Price);
+        Assert.Equal("049000000443", cola.Barcode);
+        Assert.Equal("4006381333931", (await db.Products.SingleAsync(p => p.Name == "Long Bar")).Barcode);
+        Assert.Equal("012345678905", (await db.Products.SingleAsync(p => p.Name == "Only Barcode")).Barcode);
+    }
+
+    [PostgresFact]
+    public async Task An_exported_balance_never_becomes_an_opening_balance_and_lost_zeros_do_not_make_a_second_customer()
+    {
+        var owes = await Customers().SaveCustomerAsync(new CustomerInput(0, "A-7", "Sam Cohen", null, null, null, null, true));
+        var zeros = await Customers().SaveCustomerAsync(new CustomerInput(0, "000123", "Zed Zero", null, null, null, null, true));
+        await using (var setup = DbFactory.CreateDbContext())
+        {
+            (await setup.Customers.SingleAsync(c => c.Id == owes.Id)).Balance = 250m;
+            await setup.SaveChangesAsync();
+        }
+
+        // Renumber Sam's account in the exported file: the row is a new customer, but owing nothing.
+        var path = Path.Combine(Path.GetTempPath(), $"shmesh-export-{Guid.NewGuid():N}.csv");
+        var exported = ListExport.CustomersCsv((await Customers().GetCustomersAsync()).Where(c => c.Id == owes.Id));
+        Assert.Contains("250.00", exported);
+        File.WriteAllText(path, exported.Replace("A-7", "A-07"), new UTF8Encoding(true));
+        try
+        {
+            var renumbered = await Importer().PlanCustomersAsync(ImportTable.Read(path));
+            var created = Assert.Single(renumbered.Rows);
+            Assert.Equal(ImportAction.Create, created.Action);
+            Assert.DoesNotContain("opening balance", created.Detail);
+            await Importer().ApplyAsync(renumbered);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        await using var db = DbFactory.CreateDbContext();
+        Assert.Equal(0m, (await db.Customers.SingleAsync(c => c.AccountNumber == "A-07")).Balance);
+        Assert.Equal(250m, (await db.Customers.SingleAsync(c => c.Id == owes.Id)).Balance);   // the debt is not counted twice
+
+        // Account 000123 saved by Excel as 123: the same customer when the name agrees, refused when it does not.
+        var plan = await Importer().PlanCustomersAsync(ImportTable.FromRows("customers.csv",
+        [
+            ["Account Number", "Name", "Phone"],
+            ["123", "Zed Zero", "555-0111"],
+            ["123", "Somebody Else", null],
+        ]));
+        Assert.Equal([ImportAction.Update, ImportAction.Error], plan.Rows.Select(r => r.Action));
+        Assert.Contains("leading zeros", plan.Rows[1].Detail);
+        await Importer().ApplyAsync(plan);
+
+        await using var after = DbFactory.CreateDbContext();
+        Assert.Equal("555-0111", (await after.Customers.SingleAsync(c => c.Id == zeros.Id)).Phone);
+        Assert.False(await after.Customers.AnyAsync(c => c.AccountNumber == "123"));
     }
 }
 

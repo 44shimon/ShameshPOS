@@ -241,18 +241,33 @@ public class BackupService(
         }
     }
 
-    private void DeleteOldBackups()
+    /// <summary>
+    /// Tidying up only. It runs after the new backup is safely written, so nothing that goes wrong here (a read-only
+    /// file, a folder that refuses deletes) may turn that backup into a failure: it is logged and left.
+    /// </summary>
+    internal void DeleteOldBackups()
     {
         var keepDays = Math.Max(1, options.Value.KeepDays);
         var cutoff = clock.GetUtcNow().UtcDateTime.AddDays(-keepDays);
-        foreach (var old in new DirectoryInfo(Folder).GetFiles($"{FilePrefix}*.backup").Where(f => f.LastWriteTimeUtc < cutoff))
+        List<FileInfo> expired;
+        try
+        {
+            expired = new DirectoryInfo(Folder).GetFiles($"{FilePrefix}*.backup").Where(f => f.LastWriteTimeUtc < cutoff).ToList();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not look for old backups in {Folder}", Folder);
+            return;
+        }
+
+        foreach (var old in expired)
         {
             try
             {
                 old.Delete();
                 logger.LogInformation("Deleted old backup {File}", old.Name);
             }
-            catch (IOException ex)
+            catch (Exception ex)
             {
                 logger.LogWarning(ex, "Could not delete old backup {File}", old.Name);
             }

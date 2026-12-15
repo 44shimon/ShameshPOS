@@ -75,12 +75,17 @@ public class DatabaseInitializer(
             var backup = await backups.BackupBeforeMigrationAsync(ct);
             logger.LogInformation("Database ({DatabaseVersion}) backed up to {File} before updating it", databaseVersion, backup.Path);
         }
-        catch (PosException ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            // Not only the backup's own PosException: a backup folder that cannot be written or a pg_dump that will
+            // not start throws something else, and must not be reported as "unable to connect to the database".
             logger.LogError(ex, "The backup before updating the database ({DatabaseVersion}) failed; the database was not changed", databaseVersion);
+            var reason = ex is PosException
+                ? ex.Message
+                : $"The backup could not be made: {ex.Message}\nBackup folder: {backups.Folder}";
             throw new PosException(
                 "The database has to be updated for this version of Shmesh POS, but the backup that is made first failed.\n" +
-                "Nothing was changed.\n\n" + ex.Message + "\n\nPress Retry, or see the log in " +
+                "Nothing was changed.\n\n" + reason + "\n\nPress Retry, or see the log in " +
                 System.IO.Path.Combine(App.DataDirectory, "logs") + ".", ex);
         }
     }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using ExcelDataReader;
 
 namespace ShmeshPOS.Services.Import;
@@ -124,10 +125,12 @@ public sealed class ColumnMap
     /// Pass 1: headings that equal a synonym (earlier synonyms win, so "Name" beats "Description").
     /// Pass 2: for fields still missing, headings that contain a synonym ("Item Description" → Name),
     /// skipping headings already used and cost/supplier columns so "Cost Price" is never taken as the price.
+    /// A heading marked "(not imported)" is never matched: the export uses it for columns that are there to read only.
     /// </summary>
     public static ColumnMap Build(IReadOnlyList<string> headers, IReadOnlyDictionary<string, string[]> synonyms)
     {
-        var normalized = headers.Select(Normalize).ToList();
+        var notImported = Normalize(ListExport.NotImportedMark);
+        var normalized = headers.Select(Normalize).Select(h => h.Contains(notImported) ? "" : h).ToList();
         var columns = new Dictionary<string, int>();
 
         foreach (var (field, names) in synonyms)
@@ -177,17 +180,26 @@ public sealed class ColumnMap
     public string HeadingList => string.Join(", ", _headers.Where(h => h.Length > 0).Select(h => $"“{h}”"));
 
     /// <summary>Trimmed cell text, or null when the column is missing or the cell is blank.</summary>
-    public string? Get(ImportRow row, string field) =>
-        _columns.TryGetValue(field, out var i) && i < row.Cells.Count && !string.IsNullOrWhiteSpace(row.Cells[i])
-            ? Unguard(row.Cells[i]!.Trim())
-            : null;
+    public string? Get(ImportRow row, string field)
+    {
+        if (!_columns.TryGetValue(field, out var i) || i >= row.Cells.Count || string.IsNullOrWhiteSpace(row.Cells[i]))
+            return null;
+        var text = Unguard(row.Cells[i]!.Trim());
+        return text.Length == 0 ? null : text;
+    }
 
     /// <summary>
-    /// An exported cell that starts with = + - or @ is written with a leading apostrophe so Excel shows it as
-    /// text instead of running it as a formula (see <see cref="ListExport"/>). Take that apostrophe off again.
+    /// Takes off what <see cref="ListExport"/> puts around a cell for Excel's sake. Codes and barcodes are written
+    /// as ="049000000443" so Excel keeps them as text; a file that never went through Excel still has that form.
+    /// A cell that starts with = + - or @ is written with a leading apostrophe so Excel shows it as text instead of
+    /// running it as a formula.
     /// </summary>
-    private static string Unguard(string text) =>
-        text.Length > 1 && text[0] == '\'' && text[1] is '=' or '+' or '-' or '@' ? text[1..] : text;
+    private static string Unguard(string text)
+    {
+        if (text.Length >= 3 && text.StartsWith("=\"", StringComparison.Ordinal) && text[^1] == '"')
+            text = text[2..^1].Replace("\"\"", "\"").Trim();
+        return text.Length > 1 && text[0] == '\'' && text[1] is '=' or '+' or '-' or '@' ? text[1..] : text;
+    }
 
     private static string Normalize(string header) =>
         new(header.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
@@ -254,6 +266,48 @@ public static class ImportValue
 
     /// <summary>Text for identifier columns (codes, barcodes): Excel turns "101" into 101.0, which reads back as "101".</summary>
     public static string? Key(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+
+    private static readonly Regex ExcelScientific = new(@"^\d(\.\d+)?E\+?\d+$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>"4.00638E+12": how Excel shows and saves a long number. Never a real code, barcode or account number.</summary>
+    public static bool IsExcelScientific(string text) => ExcelScientific.IsMatch(text);
+
+    /// <summary>
+    /// What is left of an all-digit identifier with leading zeros once Excel has read it as a number
+    /// ("049000000443" → "49000000443"), or null when Excel would not change it that way.
+    /// </summary>
+    public static string? WithoutLeadingZeros(string? stored)
+    {
+        if (stored is null || stored.Length < 2 || stored[0] != '0' || !stored.All(char.IsAsciiDigit)) return null;
+        var rest = stored.TrimStart('0');
+        return rest.Length == 0 ? "0" : rest;
+    }
+
+    /// <summary>
+    /// True when <paramref name="fileValue"/> is what Excel makes of the all-digit identifier <paramref name="stored"/>
+    /// after reading it as a number: its leading zeros dropped, or shown in scientific notation with only the first
+    /// digits kept. Such a value is damage from the spreadsheet, not a change someone made.
+    /// </summary>
+    public static bool IsExcelNumberOf(string fileValue, string? stored)
+    {
+        if (string.IsNullOrEmpty(stored) || !stored.All(char.IsAsciiDigit) || fileValue == stored) return false;
+        if (fileValue == WithoutLeadingZeros(stored)) return true;
+        if (!IsExcelScientific(fileValue)) return false;
+
+        var e = fileValue.IndexOfAny(['E', 'e']);
+        var keptDigits = fileValue[..e].Count(char.IsAsciiDigit);
+        if (!int.TryParse(fileValue[(e + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exponent)
+            || !decimal.TryParse(fileValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var shown)
+            || !decimal.TryParse(stored, NumberStyles.None, CultureInfo.InvariantCulture, out var real))
+            return false;
+
+        // Equal as far as the digits Excel kept go: within one unit of the last digit shown.
+        var lastDigitPlace = exponent - (keptDigits - 1);
+        if (lastDigitPlace is < 0 or > 27) return false;
+        var unit = 1m;
+        for (var n = 0; n < lastDigitPlace; n++) unit *= 10m;
+        return Math.Abs(shown - real) <= unit;
+    }
 
     private static bool TryNumber(string s, out decimal value) =>
         decimal.TryParse(s, NumberStyles.Number | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out value)
