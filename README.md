@@ -17,6 +17,9 @@ src/ShmeshPOS/
   Controls/          Reusable controls (numeric keypad)
   Resources/Styles/  Colors and control styles
   Infrastructure/    Options, keyboard routing
+src/ShmeshPOS.CardBridge/  Card terminal helper: a small 32-bit .NET Framework 4.8 program the POS starts for each
+                     card transaction (the Cardknox SDK only runs that way); includes a simulator
+vendor/cardknox/     The Cardknox SDK files (not in source control; see Card terminal)
 tests/ShmeshPOS.Tests/  Unit tests + PostgreSQL integration tests
 scripts/            Database setup SQL, publish and installer build scripts, icon generator
 installer/          Inno Setup script for ShmeshPOS-Setup-<version>.exe
@@ -66,6 +69,10 @@ Alternatively omit `Password` from the connection string and use a PostgreSQL
 | `Seed:AdminPin` | *(empty)* | PIN of the first administrator, used only while the users table is empty |
 | `Seed:SampleData` | `false` | Sample categories/products when the catalog is empty (for demos and testing) |
 | `Backup:Enabled` | `true` | Daily `pg_dump` backup from this computer; skipped with one warning if `pg_dump.exe` isn't installed |
+| `Card:AllowSimulator` | `false` | `true` offers the pretend terminal "Simulator" in Settings, for training and testing. It charges nothing; never turn it on at a register that takes real payments |
+| `Card:TerminalTimeoutSeconds` | `120` | How long the terminal waits for the customer's card |
+| `Card:BridgeTimeoutSeconds` | `300` | How long the POS waits for any answer before it stops the helper and records the outcome as unknown |
+| `Card:BridgePath` | *(empty)* | Full path of `ShmeshPOS.CardBridge.exe` if it is not in the `CardBridge` folder next to the POS |
 
 Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs are never logged.
 
@@ -137,6 +144,73 @@ Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs
   take stock out and returns put it back. Set a **low-stock alert** level; low items show in red in the list,
   the count of them shows above it, and typing `low` in the search box lists them. Every change is kept in the
   product's **stock history**. Stock can go below zero if more is sold than was counted; sales are never blocked.
+
+## Card terminal (Cardknox)
+
+With the card terminal turned on, choosing a card on the payment screen charges the card on the terminal through
+Cardknox (Sola), and the sale is saved only when the charge is approved. With it off (the default), cards are
+taken on a separate terminal and only recorded in the POS, as before.
+
+> **Not yet tried on a real terminal.** This was built against the Cardknox SDK and tested with the built-in
+> simulator. Before taking real payments, test with a Cardknox **sandbox key** and the real terminal: a sale, a
+> decline, Cancel while waiting for the card, a part payment, a void (cancel after charging), a partial return
+> and a full return, and check each one in the Cardknox portal.
+
+**Setting up a register** (Administration → Settings → *Card terminal*; each register has its own settings):
+
+1. Install the terminal's Windows driver (for a Verifone terminal on USB, the Verifone driver from Cardknox) and
+   plug the terminal in. .NET Framework 4.8 is needed; Windows 10 (1903 and later) and Windows 11 include it.
+2. Choose the **terminal model** (the list holds the common ones; any name the Cardknox SDK knows can be typed,
+   e.g. `Verifone_P400.4`) and the **connection**: USB found automatically, a COM port (as shown in Windows
+   Device Manager), or the terminal's IP address on the store network.
+3. Paste the **Cardknox key** (xKey) and press Save. It is encrypted for this computer with Windows data
+   protection and kept in `%ProgramData%\ShmeshPOS\card\card-terminal.key`: never in the database, in backups
+   or in the log, and it is not shown again (only its last four characters). Each register needs it entered
+   once. A sandbox key charges nothing; the live key charges real cards.
+4. Press **Test Terminal**: it checks the key with Cardknox and shows a message on the terminal, using what is
+   on the screen. It charges nothing. Then tick **Take card payments on the card terminal** and Save.
+
+**At the register:**
+
+- **Paying:** choose the card method; the button reads **CHARGE $x.xx**. The customer taps, inserts or swipes;
+  the screen shows what the terminal reports, and **Esc** (or the button) cancels the wait. Approved: the sale is
+  saved and the receipt shows the card type, last four digits, how the card was read, the approval code and the
+  reference number. Declined or cancelled: nothing is saved and the reason is shown.
+- **Part payments** work as before: enter less than is due to charge that amount, then pay the rest another
+  way. A card part is charged at once, so removing it (✕) or cancelling the payment **takes the money back**
+  first (a void while the day's batch is open, otherwise a refund).
+- **Account payments (F4)** by card are charged the same way; if the payment cannot then be recorded, the
+  charge is taken back automatically.
+- **Returns:** when the sale's card was charged through the POS, choosing the card method sends the money
+  **back to that card**; the card itself is not needed. Returning the whole sale voids the charge if it has not
+  settled; anything else is a refund of the amount. More than what is left on that card is refused. A card that
+  was taken on a separate terminal is still refunded there by hand.
+
+**What is kept and what needs checking.** Every attempt is written to the `card_transactions` table before it
+is sent and updated with the answer (approved, declined, failed), with the cashier, register, amount, card type,
+last four digits, approval code and Cardknox reference number. The POS never stores or shows a card number:
+all it receives from Cardknox is the masked one (for example `4xxxxxxxxxxx1111`).
+
+Two things can leave a charge without a sale: the sale could not be saved after the card was approved and the
+cashier left the payment screen, or no answer came back from the terminal at all (power cut, crash, timeout),
+so nobody knows whether the card was charged. Both are listed under **Card payments to check** in Settings, and
+an administrator is told at login. **Take Back** gives an approved charge back to the card; an attempt with no
+answer has to be looked up in the Cardknox portal (by amount and time) and then **Mark as Checked**.
+A cashier who sees "the card MAY have been charged" must not charge the card again before that is checked.
+
+**The Cardknox SDK files.** The helper is built against `PaymentEngine.dll`, `xCore.dll`, `xCore.Forms.dll`,
+`IDTechSDK.dll`, `IDTechSDK_RemoteClientModel.dll`, `Newtonsoft.Json.dll` and `NLog.dll` from Cardknox's
+*PaymentForm* download, placed in `vendor\cardknox\`. They are Cardknox's, so they are not in this repository;
+without them the solution still builds and everything except the real terminal works (the build prints a
+warning, and the helper answers "built without the Cardknox SDK"). `scripts\publish.ps1` and the installer
+copy them into the `CardBridge` folder next to the POS. **Ask Cardknox before distributing them** (for example
+in an installer attached to a public release). Cardknox's own `paymentengine.setting` file is not used, and
+must never be put in source control: it holds the merchant's key.
+
+**Trying it without a terminal:** set `"Card": { "AllowSimulator": true }` in the register's settings file,
+choose the model **Simulator** and turn the terminal on. Amounts ending in `.01` are declined, `.02` fail,
+`.03` wait 20 seconds (to try Cancel) and `.04` give no answer (to try the "may have been charged" path).
+Receipts say `TEST - NO CARD WAS CHARGED`.
 
 ## Reports (F3 → 7, administrators)
 
@@ -378,6 +452,11 @@ trailing Enter adds the matching product.
   transaction as the sale or refund. Product rows are locked `FOR UPDATE` in id order, so two registers selling
   the last item can't lose an update or deadlock.
 - **Shift close** saves the expected cash at the moment of closing, so a reprinted shift report never changes.
+- **Card charges** cannot be part of the sale's database transaction (the money moves at the gateway), so each
+  attempt is its own row, committed before and after the terminal is used, and the sale's payment row points
+  at it (unique: one charge pays for one thing). The charge row is locked while it is attached. Any answer from
+  the gateway is final (approved, or not charged); only no answer at all is "unknown". The helper gets the key
+  and the request on its standard input, never on a command line.
 
 ## Database migrations
 
@@ -403,3 +482,4 @@ All five phases are built: foundation, selling, payment, administration, and rep
 deployment, plus customer accounts, spreadsheet import and the 10-item main screen.
 Phase 6 added hold/retrieve, returns and refunds, and the cash drawer. Phase 7 added shifts with opening
 float and closing cash count, discounts, split payments, and stock tracking.
+Version 0.4.0 added the Cardknox card terminal.

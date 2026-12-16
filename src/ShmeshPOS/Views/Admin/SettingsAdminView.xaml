@@ -39,7 +39,7 @@
             <StackPanel>
                 <TextBlock Text="Settings" Style="{StaticResource Heading}" />
                 <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0">
-                    <Run Text="Store settings apply to every register. Printer settings apply to this register only (" /><Run Text="{Binding TerminalName, Mode=OneWay}" FontWeight="SemiBold" /><Run Text=")." />
+                    <Run Text="Store settings apply to every register. Printer and card terminal settings apply to this register only (" /><Run Text="{Binding TerminalName, Mode=OneWay}" FontWeight="SemiBold" /><Run Text=")." />
                 </TextBlock>
                 <TextBlock Text="{Binding ErrorMessage}" Style="{StaticResource ErrorText}" TextAlignment="Left" Margin="0,8,0,0"
                            Visibility="{Binding ErrorMessage, Converter={StaticResource NullToVisibility}}" />
@@ -119,6 +119,118 @@
                             <TextBlock Text="DEFAULT CREDIT LIMIT ($)" Style="{StaticResource FormLabel}" />
                             <TextBox Style="{StaticResource FormBox}" Width="220" HorizontalAlignment="Left" TextAlignment="Right"
                                      Text="{Binding DefaultCreditLimitText, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Card terminal (this register) -->
+                    <Border Style="{StaticResource Card}" CornerRadius="12" Padding="24,20" Margin="0,0,0,20"
+                            Visibility="{Binding HasCardTerminal, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <TextBlock FontSize="19" FontWeight="Bold" Foreground="{StaticResource TextBrush}">
+                                <Run Text="Card terminal for" /><Run Text="{Binding TerminalName, Mode=OneWay, StringFormat={} {0}}" />
+                            </TextBlock>
+                            <TextBlock Style="{StaticResource FormHint}" FontSize="14" Margin="0,4,0,14"
+                                       Text="When on, choosing Card on the payment screen charges the card on the terminal (Cardknox) and the sale is saved only when it is approved. When off, cards are taken on a separate terminal and only recorded here." />
+
+                            <CheckBox Style="{StaticResource FormCheck}" Content="Take card payments on the card terminal" IsChecked="{Binding CardEnabled}" />
+
+                            <TextBlock Text="TERMINAL MODEL" Style="{StaticResource FormLabel}" Margin="0,14,0,5" />
+                            <ComboBox Style="{StaticResource FormCombo}" ItemsSource="{Binding CardDevices}" SelectedItem="{Binding CardDevice}" />
+                            <TextBlock Text="MODEL NAME AS CARDKNOX WRITES IT (filled in by the list above)" Style="{StaticResource FormLabel}" Margin="0,10,0,5" />
+                            <TextBox Style="{StaticResource FormBox}" MaxLength="40" Text="{Binding CardDevice, UpdateSourceTrigger=PropertyChanged}" />
+
+                            <StackPanel Visibility="{Binding IsCardSimulator, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}">
+                                <TextBlock Text="CONNECTION" Style="{StaticResource FormLabel}" Margin="0,14,0,5" />
+                                <ComboBox Style="{StaticResource FormCombo}" ItemsSource="{Binding CardConnections}" SelectedItem="{Binding CardConnection}" />
+                                <Grid Margin="0,10,0,0" Visibility="{Binding ShowCardCom, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="COM PORT (e.g. COM9)" Style="{StaticResource FormLabel}" />
+                                        <TextBox Style="{StaticResource FormBox}" MaxLength="6" Text="{Binding CardComPort, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="BAUD RATE (empty = 115200)" Style="{StaticResource FormLabel}" />
+                                        <TextBox Style="{StaticResource FormBox}" MaxLength="6" Text="{Binding CardBaud, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                </Grid>
+                                <Grid Margin="0,10,0,0" Visibility="{Binding ShowCardNetwork, Converter={StaticResource BoolToVisibility}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="IP ADDRESS OF THE TERMINAL" Style="{StaticResource FormLabel}" />
+                                        <TextBox Style="{StaticResource FormBox}" MaxLength="100" Text="{Binding CardIpAddress, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="PORT (empty = 9001)" Style="{StaticResource FormLabel}" />
+                                        <TextBox Style="{StaticResource FormBox}" MaxLength="5" Text="{Binding CardPort, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <TextBlock Text="CARDKNOX KEY (xKey)" Style="{StaticResource FormLabel}" Margin="0,14,0,5" />
+                                <TextBlock Text="{Binding CardKeyStatus}" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                <TextBox Style="{StaticResource FormBox}" MaxLength="300" FontFamily="Consolas, Courier New"
+                                         Text="{Binding CardKeyText, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Style="{StaticResource FormHint}" Margin="0,4,0,0"
+                                           Text="Paste a new key here and press Save. It is kept encrypted on this computer only: never in the database, in backups or in the log, and it is not shown again. A sandbox (test) key charges nothing; the live key charges real cards. Each register needs the key entered once." />
+                                <Button Content="Remove Saved Key" Style="{StaticResource PosButton}" FontSize="15" MinHeight="40" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                        Command="{Binding RemoveCardKeyCommand}"
+                                        Visibility="{Binding HasCardKey, Converter={StaticResource BoolToVisibility}}" />
+
+                                <CheckBox Style="{StaticResource FormCheck}" Content="Show Cardknox's own window while the card is read" IsChecked="{Binding CardShowWindow}"
+                                          Margin="0,14,0,0" />
+                                <TextBlock Style="{StaticResource FormHint}" Margin="0,4,0,0"
+                                           Text="Normally off. Turn it on only to see what the terminal reports when something does not work." />
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                <Button Content="Test Terminal" Style="{StaticResource PosButton}" FontSize="16" MinHeight="46" MinWidth="180"
+                                        Command="{Binding TestCardTerminalCommand}" />
+                                <TextBlock Text="Talking to the card terminal…" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="14,0,0,0"
+                                           Visibility="{Binding IsTestingCard, Converter={StaticResource BoolToVisibility}}" />
+                            </StackPanel>
+                            <TextBlock Style="{StaticResource FormHint}" Margin="0,6,0,0"
+                                       Text="The test checks the key with Cardknox and shows a message on the terminal, using what is on this screen. It charges nothing." />
+
+                            <!-- Card transactions an administrator has to look at -->
+                            <StackPanel Visibility="{Binding HasCardAttention, Converter={StaticResource BoolToVisibility}}">
+                                <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,20,0,16" />
+                                <TextBlock Text="Card payments to check" FontSize="16" FontWeight="Bold" Foreground="{StaticResource DangerBrush}" />
+                                <TextBlock Style="{StaticResource FormHint}" Margin="0,4,0,8"
+                                           Text="These went to the card terminal but did not end up on a saved sale, payment or return. Take Back gives the money back to the card. Mark as Checked only removes the line from this list." />
+                                <ItemsControl ItemsSource="{Binding CardAttention}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,10">
+                                                <StackPanel>
+                                                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextWrapping="Wrap">
+                                                        <Run Text="{Binding Amount, Mode=OneWay, StringFormat={}{0:C}}" /><Run Text="{Binding CardLabel, Mode=OneWay, StringFormat={}   ·   {0}}" /><Run Text="{Binding Time, Mode=OneWay, StringFormat={}   ·   {0:ddd d MMM, h:mm tt}}" />
+                                                    </TextBlock>
+                                                    <TextBlock Style="{StaticResource Muted}" FontSize="13" TextWrapping="Wrap">
+                                                        <Run Text="{Binding Terminal, Mode=OneWay}" /><Run Text="{Binding User, Mode=OneWay, StringFormat={}   ·   {0}}" /><Run Text="{Binding RefNum, Mode=OneWay, StringFormat={}   ·   reference {0}}" />
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding Problem}" FontSize="14" Foreground="{StaticResource DangerBrush}" TextWrapping="Wrap" Margin="0,2,0,6" />
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Button Content="Take Back" Style="{StaticResource PosButton}" FontSize="15" MinHeight="40" MinWidth="130" Margin="0,0,10,0"
+                                                                Command="{Binding DataContext.ReverseCardCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                CommandParameter="{Binding}"
+                                                                Visibility="{Binding CanReverse, Converter={StaticResource BoolToVisibility}}" />
+                                                        <Button Content="Mark as Checked" Style="{StaticResource PosButton}" FontSize="15" MinHeight="40" MinWidth="160"
+                                                                Command="{Binding DataContext.MarkCardCheckedCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                CommandParameter="{Binding}" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 

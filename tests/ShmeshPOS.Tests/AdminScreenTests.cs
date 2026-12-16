@@ -192,9 +192,82 @@ public class AdminScreenTests : PostgresTestBase
         // ---- Settings: check for updates, then update (the fake installer "is cancelled") ----
         var app = new FakeApp();
         var updates = new FakeUpdates();
+
+        // The card terminal section, with one charge that paid for nothing waiting for the administrator.
+        var cardClock = new ShiftedClock();
+        var cardKeys = new MemoryCardKeyStore();
+        var cardOptions = Options.Create(new CardOptions());
+        var cards = new CardTerminalService(DbFactory, Session, settings, cardKeys, new FakeCardBridge(), options, cardOptions, cardClock,
+            NullLogger<CardTerminalService>.Instance);
+        await settings.SaveCardTerminalSettingsAsync("TEST-1", new CardTerminalSettings(true, "Verifone_P400.4", CardConnection.Com, "COM9"));
+        await cards.ChargeAsync(4.00m);
+        cardClock.Ahead = TimeSpan.FromMinutes(10);
+
         var settingsVm = new SettingsAdminViewModel(settings, new NoPrinter(), backups, dialogs, files, updates, app, options,
-            NullLogger<SettingsAdminViewModel>.Instance);
+            NullLogger<SettingsAdminViewModel>.Instance, cards, cardKeys, cardOptions);
         await settingsVm.InitializeAsync();
+        Assert.True(settingsVm.HasCardTerminal);
+        Assert.Equal((true, "Verifone_P400.4", SettingsAdminViewModel.ConnectionCom, "COM9"),
+            (settingsVm.CardEnabled, settingsVm.CardDevice, settingsVm.CardConnection, settingsVm.CardComPort));
+        Assert.True(settingsVm.ShowCardCom);
+        Assert.DoesNotContain("Simulator", settingsVm.CardDevices); // only offered when the register's settings file allows it
+        Assert.Contains("ending in …cdef", settingsVm.CardKeyStatus);
+        Assert.Equal(4.00m, Assert.Single(settingsVm.CardAttention).Amount);
+        Assert.False(settingsVm.IsDirty);
+
+        // A mistake in the card section stops Save before anything is written; a new key is saved and leaves the screen.
+        settingsVm.CardConnection = SettingsAdminViewModel.ConnectionNetwork;
+        settingsVm.CardKeyText = "newkey0123456789abcdefghijklmnop";
+        Assert.True(settingsVm.IsDirty);
+        await settingsVm.SaveCommand.ExecuteAsync(null);
+        Assert.Contains("IP address", settingsVm.ErrorMessage);
+        Assert.Equal("test-key-0123456789abcdef", cardKeys.Load());
+
+        settingsVm.CardIpAddress = "192.168.1.50";
+        await settingsVm.SaveCommand.ExecuteAsync(null);
+        Assert.Null(settingsVm.ErrorMessage);
+        Assert.Equal("newkey0123456789abcdefghijklmnop", cardKeys.Load());
+        Assert.Equal("", settingsVm.CardKeyText);
+        Assert.Contains("ending in …mnop", settingsVm.CardKeyStatus);
+        Assert.Equal(new CardTerminalSettings(true, "Verifone_P400.4", CardConnection.Network, IpAddress: "192.168.1.50"),
+            await settings.GetCardTerminalSettingsAsync("TEST-1"));
+        Assert.False(settingsVm.IsDirty);
+
+        await settingsVm.TestCardTerminalCommand.ExecuteAsync(null);
+        Assert.StartsWith("Card terminal:", settingsVm.StatusMessage);
+
+        // ---- The cashier's screens that use the card terminal ----
+        var paymentService = new PaymentService(DbFactory);
+        var methods = await paymentService.GetPaymentMethodsAsync();
+        var cardMethod = methods.Single(m => m.Code == "CREDIT");
+        Models.Product sold;
+        await using (var db = DbFactory.CreateDbContext())
+            sold = await db.Products.OrderBy(p => p.Id).FirstAsync(p => p.IsActive);
+        var soldLine = new SaleLineInput(sold.Id, sold.Name, sold.Price, sold.TaxRate, 2);
+        var soldTotal = SaleCalculator.Calculate([soldLine], null).Total;
+
+        var paymentVm = new PaymentViewModel([soldLine], soldTotal, methods, null, new FakeSales(), dialogs, NullLogger.Instance, null, new FakeCardTerminal());
+        paymentVm.SelectMethodCommand.Execute(paymentVm.Methods.Single(m => m.Method.Id == cardMethod.Id));
+        paymentVm.AmountText = "1.00";
+        await paymentVm.CompleteCommand.ExecuteAsync(null);
+        Assert.Single(paymentVm.Parts);
+
+        var lookupVm = new CustomerLookupViewModel(customerService, paymentService, NullLogger.Instance, new FakeCardTerminal());
+        await lookupVm.InitializeAsync();
+        lookupVm.StartPaymentCommand.Execute(lookupVm.Results[0]);
+        lookupVm.SelectPaymentMethodCommand.Execute(lookupVm.PaymentMethods.Single(m => m.Method.Id == cardMethod.Id));
+        Assert.Equal("CHARGE CARD", lookupVm.ConfirmPaymentText);
+
+        var saleService = new SaleService(DbFactory, Session, new ReceiptNumberGenerator(), options, TimeProvider.System, NullLogger<SaleService>.Instance);
+        var refundService = new RefundService(DbFactory, Session, options, TimeProvider.System, NullLogger<RefundService>.Instance, cards);
+        var cardCharge = await cards.ChargeAsync(soldTotal);
+        var cardSale = await saleService.CompleteSaleAsync(new CompleteSaleRequest([soldLine],
+            [new PaymentInput(cardMethod.Id, null, null, cardCharge.CardTransactionId)]));
+        var returnsVm = new ReturnsViewModel(refundService, paymentService, NullLogger.Instance) { ReceiptText = cardSale.ReceiptNumber };
+        await returnsVm.FindCommand.ExecuteAsync(null);
+        returnsVm.SelectMethodCommand.Execute(returnsVm.Methods.Single(m => m.Method.Id == cardMethod.Id));
+        returnsVm.ReturnAllCommand.Execute(null);
+        Assert.Contains("goes back to Visa ••1111", returnsVm.CardNote);
         Assert.False(settingsVm.CanUpdateNow);
         await settingsVm.CheckForUpdatesCommand.ExecuteAsync(null);
         Assert.Equal("Version 0.4.0 is available (88 MB).", settingsVm.UpdateStatus);
@@ -224,8 +297,16 @@ public class AdminScreenTests : PostgresTestBase
             ("products-bulk", () => new BulkEditView { DataContext = freshProductBulk }),
             ("customers", () => new CustomersAdminView { DataContext = customers }),
             ("customers-bulk", () => new BulkEditView { DataContext = freshCustomerBulk }),
-            ("settings", () => new SettingsAdminView { DataContext = settingsVm }));
+            ("settings", () => new SettingsAdminView { DataContext = settingsVm }),
+            ("payment-card", () => new Views.PaymentView { DataContext = paymentVm }),
+            ("account-payment-card", () => new Views.CustomerLookupView { DataContext = lookupVm }),
+            ("returns-card", () => new Views.ReturnsView { DataContext = returnsVm }));
         Assert.True(bindingErrors.Count == 0, string.Join("\n", bindingErrors));
+
+        // Taking back the charge that paid for nothing, from the Settings screen.
+        await settingsVm.ReverseCardCommand.ExecuteAsync(settingsVm.CardAttention[0]);
+        Assert.Null(settingsVm.ErrorMessage);
+        Assert.Empty(settingsVm.CardAttention);
     }
 
     private sealed class BindingErrorListener(List<string> errors) : TraceListener

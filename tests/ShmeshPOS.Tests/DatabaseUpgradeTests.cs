@@ -20,6 +20,9 @@ public class DatabaseUpgradeTests : PostgresTestBase
     /// <summary>The newest migration in version 0.2.0.</summary>
     private const string Version020 = "20261011034519_AddShiftsStockDiscounts";
 
+    /// <summary>Added since then: unlimited setting values and customer address (0.3.0), card transactions (0.4.0).</summary>
+    private const int MigrationsSince020 = 3;
+
     private DatabaseInitializer Initializer(FakeBackups backups, bool backupBeforeMigrate = true) => new(
         DbFactory,
         Options.Create(new DatabaseOptions { AutoMigrate = true, BackupBeforeMigrate = backupBeforeMigrate }),
@@ -38,7 +41,7 @@ public class DatabaseUpgradeTests : PostgresTestBase
         await db.SaveChangesAsync();
 
         await db.GetService<IMigrator>().MigrateAsync(Version020);
-        Assert.Equal(2, (await db.Database.GetPendingMigrationsAsync()).Count());
+        Assert.Equal(MigrationsSince020, (await db.Database.GetPendingMigrationsAsync()).Count());
         Assert.False(await HasAddressColumnAsync());
         return customer.Id;
     }
@@ -106,7 +109,7 @@ public class DatabaseUpgradeTests : PostgresTestBase
         Assert.Contains("Nothing was changed", ex.Message);
         Assert.False(await HasAddressColumnAsync());
         await using var db = DbFactory.CreateDbContext();
-        Assert.Equal(2, (await db.Database.GetPendingMigrationsAsync()).Count());
+        Assert.Equal(MigrationsSince020, (await db.Database.GetPendingMigrationsAsync()).Count());
         Assert.Equal(1, await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM customers WHERE id = {customerId}").SingleAsync());
 
         // Once the backup works again, Retry finishes the upgrade.

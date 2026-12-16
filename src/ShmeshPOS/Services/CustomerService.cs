@@ -22,7 +22,8 @@ public sealed record CustomerInput(
     int Id, string? AccountNumber, string Name, string? Phone, string? Email, string? Notes, decimal? CreditLimit, bool IsActive,
     string? Address = null);
 
-public sealed record AccountPaymentResult(CustomerAccount Account, decimal Amount, string PaymentMethodName);
+/// <param name="CardLabel">The card that was charged ("Visa ••1111") when the payment went through the card terminal.</param>
+public sealed record AccountPaymentResult(CustomerAccount Account, decimal Amount, string PaymentMethodName, string? CardLabel = null);
 
 public interface ICustomerService
 {
@@ -31,8 +32,12 @@ public interface ICustomerService
 
     Task<CustomerAccount?> GetAccountAsync(int customerId, CancellationToken cancellationToken = default);
 
-    /// <summary>Records money the customer paid towards their account (cash, card, …).</summary>
-    Task<AccountPaymentResult> ReceivePaymentAsync(int customerId, decimal amount, int paymentMethodId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Records money the customer paid towards their account (cash, card, …). <paramref name="cardTransactionId"/>
+    /// is the approved charge when the card was taken on the card terminal.
+    /// </summary>
+    Task<AccountPaymentResult> ReceivePaymentAsync(int customerId, decimal amount, int paymentMethodId, CancellationToken cancellationToken = default,
+        long? cardTransactionId = null);
 
     // ---- Administration ----
     Task<IReadOnlyList<Customer>> GetCustomersAsync(CancellationToken cancellationToken = default);
@@ -88,7 +93,8 @@ public partial class CustomerService(
         return customer is null ? null : ToAccount(customer, await SettingsService.ReadDefaultCreditLimitAsync(db, cancellationToken));
     }
 
-    public async Task<AccountPaymentResult> ReceivePaymentAsync(int customerId, decimal amount, int paymentMethodId, CancellationToken cancellationToken = default)
+    public async Task<AccountPaymentResult> ReceivePaymentAsync(int customerId, decimal amount, int paymentMethodId, CancellationToken cancellationToken = default,
+        long? cardTransactionId = null)
     {
         var user = Require(Permission.UseCustomerAccounts, "take account payments");
         if (amount <= 0 || decimal.Round(amount, 2) != amount)
@@ -103,12 +109,21 @@ public partial class CustomerService(
         if (method.Kind == PaymentKind.Account)
             throw new PosException("An account can't be paid by charging an account.");
 
+        CardTransaction? card = null;
+        if (cardTransactionId is { } cardId)
+        {
+            if (method.Kind != PaymentKind.Card)
+                throw new PosException($"{method.Name} can't be paid with a card terminal charge.");
+            card = await CardLedger.LockForAttachAsync(db, cardId, amount, cancellationToken);
+        }
+
         var customer = await CustomerLedger.LockAsync(db, customerId, cancellationToken);
         if (!customer.IsActive)
             throw new PosException($"{customer.Name}'s account is closed.");
 
         var entry = CustomerLedger.Post(customer, CustomerTransactionType.Payment, -amount, user.Id, options.Value.TerminalName, clock.GetUtcNow().UtcDateTime);
         entry.PaymentMethodId = method.Id;
+        entry.CardTransactionId = card?.Id;
         db.CustomerTransactions.Add(entry);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -117,7 +132,7 @@ public partial class CustomerService(
             amount, method.Code, customer.Id, customer.AccountNumber, customer.Balance, user.Id);
 
         var defaultLimit = await SettingsService.ReadDefaultCreditLimitAsync(db, cancellationToken);
-        return new AccountPaymentResult(ToAccount(customer, defaultLimit), amount, method.Name);
+        return new AccountPaymentResult(ToAccount(customer, defaultLimit), amount, method.Name, card?.CardLabel);
     }
 
     public async Task<IReadOnlyList<Customer>> GetCustomersAsync(CancellationToken cancellationToken = default)

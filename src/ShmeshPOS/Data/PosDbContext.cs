@@ -22,6 +22,7 @@ public class PosDbContext(DbContextOptions<PosDbContext> options) : DbContext(op
     public DbSet<RefundItem> RefundItems => Set<RefundItem>();
     public DbSet<Shift> Shifts => Set<Shift>();
     public DbSet<StockMovement> StockMovements => Set<StockMovement>();
+    public DbSet<CardTransaction> CardTransactions => Set<CardTransaction>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

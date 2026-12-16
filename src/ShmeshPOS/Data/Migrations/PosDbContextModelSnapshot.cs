@@ -22,6 +22,148 @@ namespace ShmeshPOS.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("ShmeshPOS.Models.CardTransaction", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("amount");
+
+                    b.Property<decimal?>("ApprovedAmount")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("numeric(12,2)")
+                        .HasColumnName("approved_amount");
+
+                    b.Property<string>("AuthCode")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("auth_code");
+
+                    b.Property<string>("Batch")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("batch");
+
+                    b.Property<string>("CardType")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("card_type");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)")
+                        .HasColumnName("details");
+
+                    b.Property<string>("EntryMethod")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("entry_method");
+
+                    b.Property<string>("Invoice")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("invoice");
+
+                    b.Property<bool>("IsSimulated")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_simulated");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("MaskedCard")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("masked_card");
+
+                    b.Property<string>("Message")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("message");
+
+                    b.Property<long?>("OriginalId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("original_id");
+
+                    b.Property<string>("RefNum")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("ref_num");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reviewed_at");
+
+                    b.Property<int?>("ReviewedById")
+                        .HasColumnType("integer")
+                        .HasColumnName("reviewed_by_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasColumnName("status");
+
+                    b.Property<string>("TerminalName")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("terminal_name");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime?>("VoidedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("voided_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_card_transactions");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("ix_card_transactions_created_at");
+
+                    b.HasIndex("Invoice")
+                        .IsUnique()
+                        .HasDatabaseName("ix_card_transactions_invoice");
+
+                    b.HasIndex("OriginalId")
+                        .HasDatabaseName("ix_card_transactions_original_id");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_card_transactions_user_id");
+
+                    b.HasIndex("Status", "Kind")
+                        .HasDatabaseName("ix_card_transactions_status_kind");
+
+                    b.ToTable("card_transactions", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_card_transactions_amount_positive", "amount > 0");
+
+                            t.HasCheckConstraint("ck_card_transactions_approved_amount", "approved_amount IS NULL OR (approved_amount > 0 AND approved_amount <= amount)");
+                        });
+                });
+
             modelBuilder.Entity("ShmeshPOS.Models.Category", b =>
                 {
                     b.Property<int>("Id")
@@ -161,6 +303,10 @@ namespace ShmeshPOS.Data.Migrations
                         .HasColumnType("numeric(12,2)")
                         .HasColumnName("balance_after");
 
+                    b.Property<long?>("CardTransactionId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("card_transaction_id");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
@@ -203,6 +349,11 @@ namespace ShmeshPOS.Data.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_customer_transactions");
+
+                    b.HasIndex("CardTransactionId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_customer_transactions_card_transaction_id")
+                        .HasFilter("card_transaction_id IS NOT NULL");
 
                     b.HasIndex("PaymentMethodId")
                         .HasDatabaseName("ix_customer_transactions_payment_method_id");
@@ -364,6 +515,10 @@ namespace ShmeshPOS.Data.Migrations
                         .HasColumnType("numeric(12,2)")
                         .HasColumnName("amount");
 
+                    b.Property<long?>("CardTransactionId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("card_transaction_id");
+
                     b.Property<decimal?>("CashReceived")
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)")
@@ -388,6 +543,11 @@ namespace ShmeshPOS.Data.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_payments");
+
+                    b.HasIndex("CardTransactionId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_payments_card_transaction_id")
+                        .HasFilter("card_transaction_id IS NOT NULL");
 
                     b.HasIndex("PaymentMethodId")
                         .HasDatabaseName("ix_payments_payment_method_id");
@@ -585,6 +745,10 @@ namespace ShmeshPOS.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<long?>("CardTransactionId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("card_transaction_id");
+
                     b.Property<int>("CashierId")
                         .HasColumnType("integer")
                         .HasColumnName("cashier_id");
@@ -635,6 +799,11 @@ namespace ShmeshPOS.Data.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_refunds");
+
+                    b.HasIndex("CardTransactionId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_refunds_card_transaction_id")
+                        .HasFilter("card_transaction_id IS NOT NULL");
 
                     b.HasIndex("CashierId")
                         .HasDatabaseName("ix_refunds_cashier_id");
@@ -1105,8 +1274,34 @@ namespace ShmeshPOS.Data.Migrations
                     b.ToTable("users", (string)null);
                 });
 
+            modelBuilder.Entity("ShmeshPOS.Models.CardTransaction", b =>
+                {
+                    b.HasOne("ShmeshPOS.Models.CardTransaction", "Original")
+                        .WithMany()
+                        .HasForeignKey("OriginalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_card_transactions_card_transactions_original_id");
+
+                    b.HasOne("ShmeshPOS.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_card_transactions_users_user_id");
+
+                    b.Navigation("Original");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("ShmeshPOS.Models.CustomerTransaction", b =>
                 {
+                    b.HasOne("ShmeshPOS.Models.CardTransaction", "CardTransaction")
+                        .WithMany()
+                        .HasForeignKey("CardTransactionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_customer_transactions_card_transactions_card_transaction_id");
+
                     b.HasOne("ShmeshPOS.Models.Customer", "Customer")
                         .WithMany()
                         .HasForeignKey("CustomerId")
@@ -1138,6 +1333,8 @@ namespace ShmeshPOS.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_customer_transactions_users_user_id");
+
+                    b.Navigation("CardTransaction");
 
                     b.Navigation("Customer");
 
@@ -1193,6 +1390,12 @@ namespace ShmeshPOS.Data.Migrations
 
             modelBuilder.Entity("ShmeshPOS.Models.Payment", b =>
                 {
+                    b.HasOne("ShmeshPOS.Models.CardTransaction", "CardTransaction")
+                        .WithMany()
+                        .HasForeignKey("CardTransactionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_payments_card_transactions_card_transaction_id");
+
                     b.HasOne("ShmeshPOS.Models.PaymentMethod", "PaymentMethod")
                         .WithMany()
                         .HasForeignKey("PaymentMethodId")
@@ -1206,6 +1409,8 @@ namespace ShmeshPOS.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_payments_sales_sale_id");
+
+                    b.Navigation("CardTransaction");
 
                     b.Navigation("PaymentMethod");
 
@@ -1226,6 +1431,12 @@ namespace ShmeshPOS.Data.Migrations
 
             modelBuilder.Entity("ShmeshPOS.Models.Refund", b =>
                 {
+                    b.HasOne("ShmeshPOS.Models.CardTransaction", "CardTransaction")
+                        .WithMany()
+                        .HasForeignKey("CardTransactionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_refunds_card_transactions_card_transaction_id");
+
                     b.HasOne("ShmeshPOS.Models.User", "Cashier")
                         .WithMany()
                         .HasForeignKey("CashierId")
@@ -1246,6 +1457,8 @@ namespace ShmeshPOS.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_refunds_payment_methods_payment_method_id");
+
+                    b.Navigation("CardTransaction");
 
                     b.Navigation("Cashier");
 

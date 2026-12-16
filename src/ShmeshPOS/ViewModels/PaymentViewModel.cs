@@ -20,9 +20,37 @@ public partial class PaymentMethodOptionViewModel(PaymentMethod method) : Observ
 }
 
 /// <summary>A part of a split payment, taken before the sale is completed.</summary>
-public sealed record PartPayment(PaymentMethod Method, decimal Amount)
+/// <param name="Card">The approved charge, when this part was taken on the card terminal: real money has already moved.</param>
+public sealed record PartPayment(PaymentMethod Method, decimal Amount, CardCharge? Card = null)
 {
-    public string Name => Method.Name;
+    public string Name => Card is { } card ? $"{Method.Name} ({card.CardLabel})" : Method.Name;
+}
+
+/// <summary>Taking back a card charge that ended up paying for nothing, with a message for the cashier when that fails.</summary>
+public static class CardReversal
+{
+    /// <summary>Returns null when the charge was taken back, otherwise what to tell the cashier.</summary>
+    public static async Task<string?> TryAsync(ICardTerminalService cards, CardCharge charge, ILogger logger)
+    {
+        string reason;
+        try
+        {
+            await cards.ReverseAsync(charge.CardTransactionId);
+            return null;
+        }
+        catch (PosException ex)
+        {
+            reason = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Taking back card transaction {Id} failed unexpectedly", charge.CardTransactionId);
+            reason = "Something went wrong.";
+        }
+        logger.LogError("Card transaction {Id} ({Amount} on {Card}, ref {RefNum}) was NOT taken back: {Reason}",
+            charge.CardTransactionId, charge.Amount, charge.CardLabel, charge.RefNum, reason);
+        return $"{charge.Amount:C} on {charge.CardLabel} (reference {charge.RefNum}) was NOT taken back:\n{reason}";
+    }
 }
 
 /// <summary>
@@ -37,7 +65,13 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     private readonly ILogger _logger;
     private readonly IReadOnlyList<SaleLineInput> _lines;
     private readonly Discount? _saleDiscount;
+    private readonly ICardTerminalService? _cardTerminal;
+    private CancellationTokenSource? _cardCancel;
 
+    /// <param name="cardTerminal">
+    /// Given when card payments on this register go through the card terminal; null when cards are taken on a
+    /// separate terminal and only recorded here.
+    /// </param>
     public PaymentViewModel(
         IReadOnlyList<SaleLineInput> lines,
         decimal total,
@@ -46,10 +80,12 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
         ISaleService saleService,
         IDialogService dialogs,
         ILogger logger,
-        Discount? saleDiscount = null)
+        Discount? saleDiscount = null,
+        ICardTerminalService? cardTerminal = null)
     {
         _lines = lines;
         _saleDiscount = saleDiscount;
+        _cardTerminal = cardTerminal;
         _saleService = saleService;
         _dialogs = dialogs;
         _logger = logger;
@@ -82,7 +118,7 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCash), nameof(IsAccount), nameof(IsCardOrOther), nameof(AmountLabel))]
     [NotifyPropertyChangedFor(nameof(AmountApplied), nameof(Change), nameof(AmountShort), nameof(Problem), nameof(CanComplete),
-        nameof(CompletesSale), nameof(ActionText))]
+        nameof(CompletesSale), nameof(ActionText), nameof(UsesCardTerminal), nameof(CardInstruction))]
     private PaymentMethodOptionViewModel? _selectedMethod;
 
     /// <summary>Cash received (cash), or the amount for this part (card, other, account). Blank means "all that is due".</summary>
@@ -98,9 +134,24 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     [ObservableProperty]
     private string? _errorMessage;
 
+    /// <summary>Shown over the screen while busy.</summary>
+    [ObservableProperty]
+    private string _busyText = "Completing sale…";
+
+    /// <summary>The customer is at the card terminal; the wait can be cancelled.</summary>
+    [ObservableProperty]
+    private bool _isWaitingForCard;
+
     public bool IsCash => SelectedMethod?.Method.Kind == PaymentKind.Cash;
     public bool IsAccount => SelectedMethod?.Method.Kind == PaymentKind.Account;
     public bool IsCardOrOther => SelectedMethod is not null && !IsCash && !IsAccount;
+
+    /// <summary>The selected method charges the card on the card terminal, from here.</summary>
+    public bool UsesCardTerminal => _cardTerminal is not null && SelectedMethod?.Method.Kind == PaymentKind.Card;
+
+    public string CardInstruction => UsesCardTerminal
+        ? "Press CHARGE, then the customer taps, inserts or swipes the card on the terminal. Enter less to pay the rest another way."
+        : "Process the amount on the card terminal, then press COMPLETE. Enter less to pay the rest another way.";
     public string AmountLabel => IsCash ? "CASH RECEIVED" : "AMOUNT (blank = all that is due)";
 
     public decimal? EnteredAmount =>
@@ -121,7 +172,9 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     /// <summary>This part pays everything that is still due.</summary>
     public bool CompletesSale => AmountApplied is { } applied && applied == Remaining;
 
-    public string ActionText => CompletesSale ? "COMPLETE" : AmountApplied is > 0 ? $"ADD {AmountApplied:C}" : "COMPLETE";
+    public string ActionText => UsesCardTerminal && AmountApplied is > 0 ? $"CHARGE {AmountApplied:C}"
+        : CompletesSale ? "COMPLETE"
+        : AmountApplied is > 0 ? $"ADD {AmountApplied:C}" : "COMPLETE";
 
     /// <summary>Why this part can't be taken, or null when it can.</summary>
     public string? Problem
@@ -199,6 +252,32 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     private async Task RemovePartAsync(PartPayment? part)
     {
         if (IsBusy || part is null) return;
+
+        if (part.Card is { } charge)
+        {
+            // Charged through the card terminal: removing it gives the money back.
+            if (!await _dialogs.ConfirmAsync("Remove Card Payment",
+                    $"Take back the {charge.Amount:C} charged to {charge.CardLabel}?", "Take Back", "Keep"))
+                return;
+            IsBusy = true;
+            BusyText = "Taking back the card payment…";
+            try
+            {
+                if (await CardReversal.TryAsync(_cardTerminal!, charge, _logger) is { } failure)
+                    ErrorMessage = $"{failure}\nThe payment is kept.";
+                else
+                {
+                    Parts.Remove(part);
+                    ErrorMessage = null;
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+            return;
+        }
+
         if (part.Method.Kind != PaymentKind.Cash && !await _dialogs.ConfirmAsync("Remove Payment",
                 $"Remove {part.Name} {part.Amount:C}?\nIf the card was already charged, reverse it on the card terminal.", "Remove", "Keep"))
             return;
@@ -206,15 +285,37 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
         ErrorMessage = null;
     }
 
-    /// <summary>COMPLETE / Enter: takes this part, and completes the sale when it covers what is due.</summary>
+    /// <summary>
+    /// COMPLETE / CHARGE / Enter: takes this part, and completes the sale when it covers what is due. A card
+    /// on the card terminal is charged first; once approved it is a part like any other, already paid.
+    /// </summary>
     [RelayCommand]
     private async Task CompleteAsync()
     {
         if (!CanComplete || SelectedMethod is null || AmountApplied is not { } applied) return;
+        var method = SelectedMethod.Method;
+
+        if (UsesCardTerminal && applied > 0)
+        {
+            if (await ChargeCardAsync(applied) is not { } charge) return;
+            Parts.Add(new PartPayment(method, charge.Amount, charge));
+            AmountText = "";
+            // More is due: a split payment, or (rarely) the card was approved for less than was asked.
+            if (Remaining > 0) return;
+            await FinishSaleAsync(null);
+            return;
+        }
+
+        // Everything is already paid by parts (the card was charged but saving the sale failed): just save.
+        if (Remaining == 0 && Parts.Count > 0)
+        {
+            await FinishSaleAsync(null);
+            return;
+        }
 
         if (!CompletesSale)
         {
-            Parts.Add(new PartPayment(SelectedMethod.Method, applied));
+            Parts.Add(new PartPayment(method, applied));
             AmountText = "";
             ErrorMessage = null;
             // Most splits are some cash, then the rest on a card: suggest the next method.
@@ -222,25 +323,32 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
             return;
         }
 
+        await FinishSaleAsync(IsCash ? new PaymentInput(method.Id, applied, EnteredAmount ?? applied) : new PaymentInput(method.Id, applied));
+    }
+
+    /// <summary>Saves the sale, paid by the parts taken so far plus <paramref name="last"/> (the part on screen), if any.</summary>
+    private async Task FinishSaleAsync(PaymentInput? last)
+    {
         IsBusy = true;
+        BusyText = "Completing sale…";
         ErrorMessage = null;
         try
         {
-            var payments = Parts.Select(p => new PaymentInput(p.Method.Id, p.Amount, p.Method.Kind == PaymentKind.Cash ? p.Amount : null)).ToList();
-            payments.Add(IsCash
-                ? new PaymentInput(SelectedMethod.Method.Id, applied, EnteredAmount ?? applied)
-                : new PaymentInput(SelectedMethod.Method.Id, applied));
+            var payments = Parts
+                .Select(p => new PaymentInput(p.Method.Id, p.Amount, p.Method.Kind == PaymentKind.Cash ? p.Amount : null, p.Card?.CardTransactionId))
+                .ToList();
+            if (last is not null) payments.Add(last);
             var sale = await _saleService.CompleteSaleAsync(new CompleteSaleRequest(_lines, payments, Customer?.Id, _saleDiscount));
             Completed?.Invoke(this, sale);
         }
         catch (PosException ex)
         {
-            ErrorMessage = ex.Message;
+            ErrorMessage = ex.Message + CardKeptNote;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error completing payment");
-            ErrorMessage = "Unable to complete the sale.\nPlease try again.";
+            ErrorMessage = "Unable to complete the sale.\nPlease try again." + CardKeptNote;
         }
         finally
         {
@@ -248,14 +356,105 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
         }
     }
 
+    /// <summary>Added to a failed save when a card has already been charged, so the cashier knows it is not lost.</summary>
+    private string CardKeptNote => Parts.Any(p => p.Card is not null)
+        ? "\nThe card payment is kept: press COMPLETE to try again, or Cancel to take it back."
+        : "";
+
+    /// <summary>Charges the card on the terminal and waits for the customer. Returns null (with a message) when it was not charged.</summary>
+    private async Task<CardCharge?> ChargeCardAsync(decimal amount)
+    {
+        IsBusy = true;
+        IsWaitingForCard = true;
+        BusyText = $"CARD  {amount:C}\nWaiting for the customer's card…";
+        ErrorMessage = null;
+        _cardCancel = new CancellationTokenSource();
+        try
+        {
+            var progress = new Progress<string>(text =>
+            {
+                if (IsWaitingForCard) BusyText = $"CARD  {amount:C}\n{text}";
+            });
+            return await _cardTerminal!.ChargeAsync(amount, progress, _cardCancel.Token);
+        }
+        catch (PosException ex)
+        {
+            ErrorMessage = ex.Message;
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error charging the card terminal");
+            ErrorMessage = "The card terminal could not be used.\nPlease try again.";
+            return null;
+        }
+        finally
+        {
+            IsWaitingForCard = false;
+            IsBusy = false;
+            _cardCancel.Dispose();
+            _cardCancel = null;
+        }
+    }
+
+    /// <summary>Stops waiting for a card. The terminal answers "cancelled", or "approved" if the card got in first.</summary>
+    [RelayCommand]
+    private void CancelCard()
+    {
+        if (!IsWaitingForCard || _cardCancel is not { IsCancellationRequested: false } cancel) return;
+        cancel.Cancel();
+        BusyText = "Cancelling on the card terminal…";
+    }
+
     [RelayCommand]
     private async Task CancelAsync()
     {
+        // At the card terminal, Esc / Cancel stops waiting for the card.
+        if (IsWaitingForCard)
+        {
+            CancelCard();
+            return;
+        }
         // Once the sale is being written, the cashier must wait for the result.
         if (IsBusy) return;
-        if (Parts.Any(p => p.Method.Kind is PaymentKind.Card or PaymentKind.Other) && !await _dialogs.ConfirmAsync("Cancel Payment",
-                "Part of this sale was already paid by card.\nReverse it on the card terminal, then cancel.", "Cancel Payment", "Keep Paying"))
+
+        var charged = Parts.Where(p => p.Card is not null).ToList();
+        if (charged.Count > 0)
+        {
+            if (!await _dialogs.ConfirmAsync("Cancel Payment",
+                    $"{charged.Sum(p => p.Amount):C} was already charged to the card.\nCancelling takes it back.", "Cancel and Take Back", "Keep Paying"))
+                return;
+
+            IsBusy = true;
+            BusyText = "Taking back the card payment…";
+            var failures = new List<string>();
+            try
+            {
+                foreach (var part in charged)
+                {
+                    if (await CardReversal.TryAsync(_cardTerminal!, part.Card!, _logger) is { } failure)
+                        failures.Add(failure);
+                    else
+                        Parts.Remove(part);
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+
+            // Leaving anyway is allowed (the terminal may be unreachable); the charge then shows up for a manager.
+            if (failures.Count > 0 && !await _dialogs.ConfirmAsync("Card Payment NOT Taken Back",
+                    string.Join("\n\n", failures) +
+                    "\n\nStay to try again or to complete the sale. If you leave, a manager must take it back in Administration → Settings → Card terminal.",
+                    "Leave Anyway", "Stay"))
+                return;
+        }
+        else if (Parts.Any(p => p.Method.Kind is PaymentKind.Card or PaymentKind.Other) && !await _dialogs.ConfirmAsync("Cancel Payment",
+                     "Part of this sale was already paid by card.\nReverse it on the card terminal, then cancel.", "Cancel Payment", "Keep Paying"))
+        {
             return;
+        }
         Cancelled?.Invoke(this, EventArgs.Empty);
     }
 

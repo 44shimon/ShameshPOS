@@ -133,12 +133,23 @@
                         <UniformGrid DockPanel.Dock="Bottom" Rows="2" Margin="0,10,0,0">
                             <Button Style="{StaticResource SuccessButton}" FontSize="21" Margin="5" Height="70" Command="{Binding ConfirmPaymentCommand}"
                                     IsEnabled="{Binding CanConfirmPayment}">
-                                <TextBlock><Run Text="RECORD PAYMENT" /><Run Text="  ⏎" FontSize="16" /></TextBlock>
+                                <TextBlock><Run Text="{Binding ConfirmPaymentText, Mode=OneWay}" /><Run Text="  ⏎" FontSize="16" /></TextBlock>
                             </Button>
                             <Button Content="Back" Style="{StaticResource PosButton}" Margin="5" Command="{Binding BackCommand}" />
                         </UniformGrid>
                         <controls:NumericKeypad Command="{Binding KeypadCommand}" ShowDecimal="True" Margin="0,40,0,0" />
                     </DockPanel>
+
+                    <!-- Busy veil while the payment is recorded, or while the customer is at the card terminal -->
+                    <Border Grid.ColumnSpan="3" Background="#E6FFFFFF" CornerRadius="12"
+                            Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding BusyText}" Style="{StaticResource Heading}" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="600" />
+                            <Button Content="Cancel Card Payment  (Esc)" Style="{StaticResource PosButton}" Margin="0,28,0,0" Height="64" MinWidth="320"
+                                    HorizontalAlignment="Center" Command="{Binding CancelCardCommand}"
+                                    Visibility="{Binding IsWaitingForCard, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+                    </Border>
                 </Grid>
             </Grid>
         </Border>

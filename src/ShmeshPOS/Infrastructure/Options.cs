@@ -23,6 +23,33 @@ public class PosOptions
     public int LoginLockoutSeconds { get; set; } = 30;
 }
 
+/// <summary>
+/// Card terminal plumbing, bound from the "Card" configuration section. What the terminal is and whether it is
+/// used are set in Administration → Settings, not here.
+/// </summary>
+public class CardOptions
+{
+    public const string SectionName = "Card";
+
+    /// <summary>The helper program that talks to the terminal. Empty: CardBridge\ShmeshPOS.CardBridge.exe beside the POS.</summary>
+    public string BridgePath { get; set; } = "";
+
+    /// <summary>How long the customer has at the terminal before the terminal gives up (the SDK's own timeout).</summary>
+    public int TerminalTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// How long the POS waits for the helper program before stopping it. Longer than the terminal's own timeout,
+    /// so this is only reached when the helper hangs; the outcome is then unknown.
+    /// </summary>
+    public int BridgeTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Offer the pretend terminal ("Simulator") in Settings. For demos and testing only: it approves payments
+    /// without charging anyone.
+    /// </summary>
+    public bool AllowSimulator { get; set; }
+}
+
 /// <summary>Database start-up behaviour, bound from the "Database" configuration section.</summary>
 public class DatabaseOptions
 {

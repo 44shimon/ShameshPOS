@@ -28,6 +28,10 @@ public class Refund
     public decimal Tax { get; set; }
     public decimal Total { get; set; }
 
+    /// <summary>The refund sent to the customer's card through the POS, when the money went back that way.</summary>
+    public long? CardTransactionId { get; set; }
+    public CardTransaction? CardTransaction { get; set; }
+
     public string? Reason { get; set; }
     public DateTime CreatedAt { get; set; }
 

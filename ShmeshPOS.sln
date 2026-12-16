@@ -9,6 +9,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ShmeshPOS", "src\ShmeshPOS\
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ShmeshPOS.Tests", "tests\ShmeshPOS.Tests\ShmeshPOS.Tests.csproj", "{EE6BAB8F-00EB-42BE-92D5-896B9AB60C1B}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ShmeshPOS.CardBridge", "src\ShmeshPOS.CardBridge\ShmeshPOS.CardBridge.csproj", "{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -43,6 +45,18 @@ Global
 		{EE6BAB8F-00EB-42BE-92D5-896B9AB60C1B}.Release|x64.Build.0 = Release|Any CPU
 		{EE6BAB8F-00EB-42BE-92D5-896B9AB60C1B}.Release|x86.ActiveCfg = Release|Any CPU
 		{EE6BAB8F-00EB-42BE-92D5-896B9AB60C1B}.Release|x86.Build.0 = Release|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Debug|x64.Build.0 = Debug|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Debug|x86.Build.0 = Debug|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Release|Any CPU.Build.0 = Release|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Release|x64.ActiveCfg = Release|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Release|x64.Build.0 = Release|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Release|x86.ActiveCfg = Release|Any CPU
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -50,5 +64,6 @@ Global
 	GlobalSection(NestedProjects) = preSolution
 		{1D88FA6A-334E-4E9C-B614-89680B1CCCE9} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{EE6BAB8F-00EB-42BE-92D5-896B9AB60C1B} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{DD2BCD71-3BEF-4E01-9A3D-9122948E4D57} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

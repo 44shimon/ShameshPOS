@@ -19,5 +19,9 @@ public class Payment
     /// <summary>Change returned to the customer. Only set for cash payments.</summary>
     public decimal? ChangeGiven { get; set; }
 
+    /// <summary>The charge on the card terminal that this payment is, when the card was taken through the POS.</summary>
+    public long? CardTransactionId { get; set; }
+    public CardTransaction? CardTransaction { get; set; }
+
     public DateTime CreatedAt { get; set; }
 }

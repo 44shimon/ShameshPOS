@@ -51,21 +51,39 @@ public partial class ReturnsViewModel(IRefundService refunds, IPaymentService pa
     [ObservableProperty] private string _receiptText = "";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSale), nameof(IsFindStage), nameof(HasPreviousRefunds))]
+    [NotifyPropertyChangedFor(nameof(HasSale), nameof(IsFindStage), nameof(HasPreviousRefunds), nameof(CardNote))]
     private ReturnableSale? _sale;
 
     [ObservableProperty] private IReadOnlyList<ReturnLineViewModel> _lines = [];
     [ObservableProperty] private IReadOnlyList<PaymentMethodOptionViewModel> _methods = [];
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanComplete))]
+    [NotifyPropertyChangedFor(nameof(CanComplete), nameof(CardNote))]
     private PaymentMethodOptionViewModel? _method;
 
     [ObservableProperty] private string _reason = "";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanComplete))]
+    [NotifyPropertyChangedFor(nameof(CanComplete), nameof(CardNote))]
     private decimal _refundTotal;
+
+    /// <summary>
+    /// Where a card refund goes. A card that was charged through the POS gets the money back through the POS;
+    /// any other card is refunded by hand on the card terminal.
+    /// </summary>
+    public string? CardNote
+    {
+        get
+        {
+            if (Sale is null || Method?.Method.Kind != PaymentKind.Card) return null;
+            var charged = Sale.Payments.Where(p => p.CardTransactionId is not null).ToList();
+            if (charged.Count == 0) return "After you press REFUND, refund the card on the card terminal.";
+            var target = charged.FirstOrDefault(p => p.CardRefundable >= RefundTotal) ?? charged.MaxBy(p => p.CardRefundable)!;
+            return target.CardRefundable >= RefundTotal
+                ? $"The money goes back to {target.CardLabel} when you press REFUND. The card is not needed."
+                : $"Only {target.CardRefundable:C} can still go back to {target.CardLabel}. Return fewer items, or give the money back another way.";
+        }
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanComplete))]

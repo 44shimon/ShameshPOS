@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Small helper program that Shmesh POS starts for each card transaction. It exists because the Cardknox
+    (Sola) Payment Engine SDK is .NET Framework 4.8 and 32-bit only, so it cannot be loaded into the POS
+    itself (.NET 9, 64-bit). The POS writes one request line to its standard input and reads the answer from
+    its standard output; see Protocol.cs.
+
+    The SDK is not part of this repository. Put its DLLs in vendor\cardknox (see README, "Card terminal").
+    Without them this project still builds, but answers every real request with "SDK not installed"; only the
+    built-in simulator works.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x86</PlatformTarget>
+    <Prefer32Bit>true</Prefer32Bit>
+    <!-- Always restored for 32-bit Windows, also when the POS is published with "-r win-x64" (which would
+         otherwise restore this project for win-x64 only and then fail to build it). -->
+    <RuntimeIdentifiers>win-x86;win-x64</RuntimeIdentifiers>
+    <LangVersion>10.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>ShmeshPOS.CardBridge</AssemblyName>
+    <RootNamespace>ShmeshPOS.CardBridge</RootNamespace>
+    <Product>Shmesh POS card terminal bridge</Product>
+    <Version>1.0.0</Version>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <CardknoxSdkDir>$(MSBuildThisFileDirectory)..\..\vendor\cardknox\</CardknoxSdkDir>
+    <HasCardknoxSdk Condition="Exists('$(CardknoxSdkDir)PaymentEngine.dll')">true</HasCardknoxSdk>
+    <DefineConstants Condition="'$(HasCardknoxSdk)' == 'true'">$(DefineConstants);CARDKNOX_SDK</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(HasCardknoxSdk)' == 'true'">
+    <Reference Include="PaymentEngine">
+      <HintPath>$(CardknoxSdkDir)PaymentEngine.dll</HintPath>
+    </Reference>
+    <Reference Include="xCore">
+      <HintPath>$(CardknoxSdkDir)xCore.dll</HintPath>
+    </Reference>
+    <Reference Include="xCore.Forms">
+      <HintPath>$(CardknoxSdkDir)xCore.Forms.dll</HintPath>
+    </Reference>
+    <!-- The rest of the SDK (device and logging libraries) is only needed beside the exe at run time. -->
+    <None Include="$(CardknoxSdkDir)*.dll" Exclude="$(CardknoxSdkDir)PaymentEngine.dll;$(CardknoxSdkDir)xCore.dll;$(CardknoxSdkDir)xCore.Forms.dll"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="WarnWhenSdkIsMissing" BeforeTargets="CoreCompile" Condition="'$(HasCardknoxSdk)' != 'true'">
+    <Warning Text="The Cardknox SDK was not found in vendor\cardknox, so the card bridge is built without it: only the simulator will work. See README, 'Card terminal'." />
+  </Target>
+
+</Project>

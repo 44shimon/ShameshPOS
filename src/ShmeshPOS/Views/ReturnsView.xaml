@@ -124,6 +124,8 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                <TextBlock Text="{Binding CardNote}" Style="{StaticResource Muted}" FontSize="15" TextWrapping="Wrap" Margin="5,8,5,0"
+                                           Visibility="{Binding CardNote, Converter={StaticResource NullToVisibility}}" />
                                 <TextBlock Text="REASON (optional)" Style="{StaticResource FormLabel}" Margin="5,14,0,4" />
                                 <TextBox Style="{StaticResource FormBox}" MaxLength="200" Margin="5,0" Text="{Binding Reason, UpdateSourceTrigger=PropertyChanged}" />
                             </StackPanel>

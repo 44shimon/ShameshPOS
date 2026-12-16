@@ -57,6 +57,7 @@ public static class ReceiptFormatter
             lines.Add(Pair(p.Method, Money(p.Amount), width));
             if (p.CashReceived is { } received) lines.Add(Pair("  Cash received", Money(received), width));
             if (p.Change is { } change) lines.Add(Pair("  Change", Money(change), width));
+            foreach (var detail in p.Details ?? []) lines.Add(Fit($"  {detail}", width));
         }
         if (r.CustomerBalanceAfter is { } balance)
             lines.Add(Pair("Account balance now", Money(balance), width));

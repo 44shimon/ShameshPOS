@@ -45,6 +45,10 @@ public class CustomerTransaction
     public int? PaymentMethodId { get; set; }
     public PaymentMethod? PaymentMethod { get; set; }
 
+    /// <summary>The charge on the card terminal, for an account payment made by card through the POS.</summary>
+    public long? CardTransactionId { get; set; }
+    public CardTransaction? CardTransaction { get; set; }
+
     public string? Note { get; set; }
 
     public int UserId { get; set; }

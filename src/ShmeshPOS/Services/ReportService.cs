@@ -54,7 +54,27 @@ public sealed record SaleListItem(
 /// <param name="Discount">Taken off this line, printed underneath it (as a positive amount).</param>
 public sealed record ReceiptLine(string Name, int Quantity, decimal UnitPrice, decimal LineTotal, decimal Discount = 0m);
 
-public sealed record ReceiptPayment(string Method, decimal Amount, decimal? CashReceived, decimal? Change);
+/// <param name="Details">Extra lines printed under the payment: the card and its approval, for a card taken through the POS.</param>
+public sealed record ReceiptPayment(string Method, decimal Amount, decimal? CashReceived, decimal? Change, IReadOnlyList<string>? Details = null)
+{
+    /// <summary>
+    /// What a card receipt has to show: card type and last four digits, how the card was read, the approval
+    /// code and the gateway's reference number. A refund's answer names no card, so the card comes from the
+    /// charge being refunded.
+    /// </summary>
+    public static IReadOnlyList<string>? CardLines(CardTransaction? card, CardTransaction? chargedCard = null)
+    {
+        if (card is null) return null;
+        var shown = card.MaskedCard is null && card.CardType is null && chargedCard is not null ? chargedCard : card;
+        var lines = new List<string>();
+        var entry = string.IsNullOrWhiteSpace(card.EntryMethod) || card.Kind != CardTransactionKind.Sale ? "" : $"  {card.EntryMethod}";
+        lines.Add($"{shown.CardLabel.Replace("••", "****")}{entry}");
+        if (card.AuthCode is { Length: > 0 } auth) lines.Add($"Approval {auth}");
+        if (card.RefNum is { Length: > 0 } reference) lines.Add($"Ref {reference}");
+        if (card.IsSimulated) lines.Add("TEST - NO CARD WAS CHARGED");
+        return lines;
+    }
+}
 
 /// <summary>A completed sale as it appears on a printed receipt.</summary>
 public sealed record ReceiptData(
@@ -203,6 +223,7 @@ public class ReportService(IDbContextFactory<PosDbContext> dbFactory, ISessionSe
             .Include(s => s.Customer)
             .Include(s => s.Items)
             .Include(s => s.Payments).ThenInclude(p => p.PaymentMethod)
+            .Include(s => s.Payments).ThenInclude(p => p.CardTransaction)
             .FirstOrDefaultAsync(s => s.Id == saleId, cancellationToken)
             ?? throw new PosException("That sale could not be found.");
 
@@ -226,7 +247,8 @@ public class ReportService(IDbContextFactory<PosDbContext> dbFactory, ISessionSe
             sale.Tax,
             sale.Total,
             sale.Payments.OrderBy(p => p.Id)
-                .Select(p => new ReceiptPayment(p.PaymentMethod?.Name ?? "", p.Amount, p.CashReceived, p.ChangeGiven)).ToList(),
+                .Select(p => new ReceiptPayment(p.PaymentMethod?.Name ?? "", p.Amount, p.CashReceived, p.ChangeGiven,
+                    ReceiptPayment.CardLines(p.CardTransaction))).ToList(),
             sale.Items.Sum(i => i.SaleDiscountShare));
     }
 

@@ -19,7 +19,12 @@ public sealed record ReturnableLine(
     public int Remaining => Sold - AlreadyReturned;
 }
 
-public sealed record OriginalPayment(int PaymentMethodId, string Name, PaymentKind Kind, decimal Amount);
+/// <param name="CardTransactionId">The charge on the card terminal, when the card was taken through the POS.</param>
+/// <param name="CardLabel">That card, e.g. "Visa ••1111".</param>
+/// <param name="CardRefundable">What can still be sent back to that card.</param>
+public sealed record OriginalPayment(
+    int PaymentMethodId, string Name, PaymentKind Kind, decimal Amount, long? CardTransactionId = null, string? CardLabel = null,
+    decimal CardRefundable = 0m);
 
 /// <summary>A completed sale as seen from the Returns screen: what was bought, and what is still returnable.</summary>
 public sealed record ReturnableSale(
@@ -31,8 +36,10 @@ public sealed record RefundLineRequest(long SaleItemId, int Quantity);
 /// <param name="Restock">Put the returned items back into stock (for products whose stock is tracked).</param>
 public sealed record RefundRequest(long SaleId, IReadOnlyList<RefundLineRequest> Lines, int PaymentMethodId, string? Reason, bool Restock = true);
 
+/// <param name="CardLabel">The card the money was sent back to through the POS; null when it was not (cash, account, or a card refunded by hand).</param>
 public sealed record CompletedRefund(
-    long RefundId, string RefundNumber, decimal Total, string PaymentMethodName, PaymentKind Kind, string? CustomerName, decimal? CustomerBalance);
+    long RefundId, string RefundNumber, decimal Total, string PaymentMethodName, PaymentKind Kind, string? CustomerName, decimal? CustomerBalance,
+    string? CardLabel = null);
 
 public interface IRefundService
 {
@@ -68,7 +75,8 @@ public class RefundService(
     ISessionService session,
     IOptions<PosOptions> options,
     TimeProvider clock,
-    ILogger<RefundService> logger) : IRefundService
+    ILogger<RefundService> logger,
+    ICardTerminalService? cardTerminal = null) : IRefundService
 {
     public const int MaxReasonLength = 200;
 
@@ -96,6 +104,8 @@ public class RefundService(
         var reason = string.IsNullOrWhiteSpace(request.Reason) ? null : request.Reason.Trim();
         if (reason?.Length > MaxReasonLength) throw new PosException($"Keep the reason to {MaxReasonLength} characters or fewer.");
 
+        // Set once money has gone back to a card: from then on a failure to save must say so.
+        CardCharge? cardRefund = null;
         try
         {
             await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
@@ -179,13 +189,41 @@ public class RefundService(
                 db.StockMovements.Add(movement);
             }
 
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            // A card that was charged through the POS gets its money back through the POS, last of all: everything
+            // else is already checked, and this register holds the lock on the sale, so only the save itself can
+            // still fail. A sale whose card was taken on a separate terminal is refunded there by hand, as before.
+            if (method.Kind == PaymentKind.Card && cardTerminal is not null &&
+                original.Payments.Where(p => p.CardTransactionId is not null).ToList() is { Count: > 0 } charged)
+            {
+                var target = charged.FirstOrDefault(p => p.CardRefundable >= refund.Total);
+                if (target is null)
+                {
+                    var most = charged.Max(p => p.CardRefundable);
+                    throw new PosException(most == 0
+                        ? "The card payment on this sale was already refunded in full.\nChoose another way to give the money back."
+                        : $"Only {most:C} can still go back to the card used for this sale.\nReturn fewer items at a time, or choose another way to give the money back.");
+                }
+                cardRefund = await cardTerminal.RefundAsync(target.CardTransactionId!.Value, refund.Total, cancellationToken);
+                refund.CardTransactionId = cardRefund.CardTransactionId;
+            }
 
-            logger.LogInformation("Refund {RefundNumber}: {Total} by {Method} for sale {SaleId}, {Lines} lines, user {UserId}, reason {Reason}, restocked {Restocked}",
-                refund.RefundNumber, refund.Total, method.Code, sale.Id, refund.Items.Count, user.Id, reason, stocked.Count > 0);
+            await db.SaveChangesAsync(CancellationToken.None);
+            await transaction.CommitAsync(CancellationToken.None);
 
-            return new CompletedRefund(refund.Id, refund.RefundNumber, refund.Total, method.Name, method.Kind, customer?.Name, customer?.Balance);
+            logger.LogInformation("Refund {RefundNumber}: {Total} by {Method} for sale {SaleId}, {Lines} lines, user {UserId}, reason {Reason}, restocked {Restocked}, card {Card}",
+                refund.RefundNumber, refund.Total, method.Code, sale.Id, refund.Items.Count, user.Id, reason, stocked.Count > 0, cardRefund?.CardLabel);
+
+            return new CompletedRefund(refund.Id, refund.RefundNumber, refund.Total, method.Name, method.Kind, customer?.Name, customer?.Balance,
+                cardRefund?.CardLabel);
+        }
+        catch (Exception ex) when (cardRefund is not null)
+        {
+            logger.LogCritical(ex,
+                "Refund for sale {SaleId}: {Amount} went back to {Card} (card transaction {CardTransactionId}, ref {RefNum}) but the return could not be saved",
+                request.SaleId, cardRefund.Amount, cardRefund.CardLabel, cardRefund.CardTransactionId, cardRefund.RefNum);
+            throw new PosException(
+                $"{cardRefund.Amount:C} WAS refunded to {cardRefund.CardLabel}, but the return could not be saved.\n" +
+                "Do not refund it again. Tell a manager: Administration → Settings → Card terminal.", ex);
         }
         catch (Exception ex) when (ex is not PosException and not OperationCanceledException)
         {
@@ -202,6 +240,7 @@ public class RefundService(
             .Include(r => r.Items)
             .Include(r => r.Cashier)
             .Include(r => r.PaymentMethod)
+            .Include(r => r.CardTransaction).ThenInclude(c => c!.Original)
             .Include(r => r.OriginalSale).ThenInclude(s => s!.Customer)
             .FirstOrDefaultAsync(r => r.Id == refundId, cancellationToken)
             ?? throw new PosException("That refund could not be found.");
@@ -225,7 +264,8 @@ public class RefundService(
             -refund.Subtotal,
             -refund.Tax,
             -refund.Total,
-            [new ReceiptPayment($"Refund: {refund.PaymentMethod?.Name}", -refund.Total, null, null)]);
+            [new ReceiptPayment($"Refund: {refund.PaymentMethod?.Name}", -refund.Total, null, null,
+                ReceiptPayment.CardLines(refund.CardTransaction, refund.CardTransaction?.Original))]);
     }
 
     private static async Task<ReturnableSale> LoadAsync(PosDbContext db, long saleId, CancellationToken ct)
@@ -235,7 +275,12 @@ public class RefundService(
             .Include(s => s.Customer)
             .Include(s => s.Items)
             .Include(s => s.Payments).ThenInclude(p => p.PaymentMethod)
+            .Include(s => s.Payments).ThenInclude(p => p.CardTransaction)
             .FirstAsync(s => s.Id == saleId, ct);
+
+        var cardRefundable = new Dictionary<long, decimal>();
+        foreach (var cardId in sale.Payments.Where(p => p.CardTransactionId is not null).Select(p => p.CardTransactionId!.Value))
+            cardRefundable[cardId] = await CardTerminalService.RefundableAsync(db, cardId, ct);
 
         var returned = await db.RefundItems.AsNoTracking()
             .Where(r => r.Refund!.OriginalSaleId == saleId)
@@ -262,7 +307,9 @@ public class RefundService(
                 })
                 .ToList(),
             sale.Payments.OrderBy(p => p.Id)
-                .Select(p => new OriginalPayment(p.PaymentMethodId, p.PaymentMethod?.Name ?? "", p.PaymentMethod?.Kind ?? PaymentKind.Other, p.Amount))
+                .Select(p => new OriginalPayment(p.PaymentMethodId, p.PaymentMethod?.Name ?? "", p.PaymentMethod?.Kind ?? PaymentKind.Other, p.Amount,
+                    p.CardTransactionId, p.CardTransaction?.CardLabel,
+                    p.CardTransactionId is { } cardId ? cardRefundable.GetValueOrDefault(cardId) : 0m))
                 .ToList());
     }
 

@@ -87,6 +87,7 @@ public partial class MainWindowViewModel(
         pos.ReportsRequested += async (_, _) => await ShowReportsAsync(pos);
         CurrentView = pos;
         await pos.CheckShiftAsync();
+        await pos.CheckCardPaymentsAsync();
     }
 
     /// <summary>Opens the back office over the register. The POS view model (and its cart) is kept and restored on return.</summary>

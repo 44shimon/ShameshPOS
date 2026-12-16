@@ -159,8 +159,48 @@ public class PaymentConfiguration : IEntityTypeConfiguration<Payment>
             .HasForeignKey(p => p.PaymentMethodId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        b.HasOne(p => p.CardTransaction).WithMany().HasForeignKey(p => p.CardTransactionId).OnDelete(DeleteBehavior.Restrict);
+
         b.HasIndex(p => p.SaleId);
         b.HasIndex(p => p.PaymentMethodId);
+        // One charge pays for one thing only.
+        b.HasIndex(p => p.CardTransactionId).IsUnique().HasFilter("card_transaction_id IS NOT NULL");
+    }
+}
+
+public class CardTransactionConfiguration : IEntityTypeConfiguration<CardTransaction>
+{
+    public void Configure(EntityTypeBuilder<CardTransaction> b)
+    {
+        b.ToTable(t =>
+        {
+            t.HasCheckConstraint("ck_card_transactions_amount_positive", "amount > 0");
+            t.HasCheckConstraint("ck_card_transactions_approved_amount", "approved_amount IS NULL OR (approved_amount > 0 AND approved_amount <= amount)");
+        });
+        b.Property(c => c.Kind).HasConversion<string>().HasMaxLength(10);
+        b.Property(c => c.Status).HasConversion<string>().HasMaxLength(10);
+        b.Property(c => c.Amount).HasPrecision(12, 2);
+        b.Property(c => c.ApprovedAmount).HasPrecision(12, 2);
+        b.Property(c => c.Invoice).HasMaxLength(40);
+        b.Property(c => c.RefNum).HasMaxLength(30);
+        b.Property(c => c.AuthCode).HasMaxLength(20);
+        b.Property(c => c.CardType).HasMaxLength(30);
+        b.Property(c => c.MaskedCard).HasMaxLength(30);
+        b.Property(c => c.EntryMethod).HasMaxLength(30);
+        b.Property(c => c.Batch).HasMaxLength(20);
+        b.Property(c => c.Message).HasMaxLength(500);
+        b.Property(c => c.Details).HasMaxLength(4000);
+        b.Property(c => c.TerminalName).HasMaxLength(50);
+        b.Ignore(c => c.Last4);
+        b.Ignore(c => c.CardLabel);
+
+        b.HasOne(c => c.Original).WithMany().HasForeignKey(c => c.OriginalId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne(c => c.User).WithMany().HasForeignKey(c => c.UserId).OnDelete(DeleteBehavior.Restrict);
+
+        b.HasIndex(c => c.Invoice).IsUnique();
+        b.HasIndex(c => c.CreatedAt);
+        b.HasIndex(c => c.OriginalId);
+        b.HasIndex(c => new { c.Status, c.Kind });
     }
 }
 
@@ -206,9 +246,11 @@ public class CustomerTransactionConfiguration : IEntityTypeConfiguration<Custome
         b.HasOne(t => t.PaymentMethod).WithMany().HasForeignKey(t => t.PaymentMethodId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(t => t.User).WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(t => t.Refund).WithMany().HasForeignKey(t => t.RefundId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne(t => t.CardTransaction).WithMany().HasForeignKey(t => t.CardTransactionId).OnDelete(DeleteBehavior.Restrict);
 
         b.HasIndex(t => new { t.CustomerId, t.CreatedAt });
         b.HasIndex(t => t.SaleId);
+        b.HasIndex(t => t.CardTransactionId).IsUnique().HasFilter("card_transaction_id IS NOT NULL");
     }
 }
 
@@ -271,6 +313,8 @@ public class RefundConfiguration : IEntityTypeConfiguration<Refund>
         b.HasOne(r => r.OriginalSale).WithMany().HasForeignKey(r => r.OriginalSaleId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(r => r.Cashier).WithMany().HasForeignKey(r => r.CashierId).OnDelete(DeleteBehavior.Restrict);
         b.HasOne(r => r.PaymentMethod).WithMany().HasForeignKey(r => r.PaymentMethodId).OnDelete(DeleteBehavior.Restrict);
+        b.HasOne(r => r.CardTransaction).WithMany().HasForeignKey(r => r.CardTransactionId).OnDelete(DeleteBehavior.Restrict);
+        b.HasIndex(r => r.CardTransactionId).IsUnique().HasFilter("card_transaction_id IS NOT NULL");
         b.HasIndex(r => r.RefundNumber).IsUnique();
         b.HasIndex(r => r.OriginalSaleId);
         b.HasIndex(r => r.CreatedAt);

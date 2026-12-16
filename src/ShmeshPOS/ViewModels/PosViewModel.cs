@@ -25,6 +25,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
     private readonly IRefundService _refunds;
     private readonly IShiftService _shifts;
     private readonly IApplicationControl _app;
+    private readonly ICardTerminalService? _cardTerminal;
     private readonly ILogger<PosViewModel> _logger;
     private readonly DispatcherTimer _clockTimer;
 
@@ -43,8 +44,10 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         IApplicationControl app,
         IRegisterState registerState,
         IOptions<PosOptions> options,
-        ILogger<PosViewModel> logger)
+        ILogger<PosViewModel> logger,
+        ICardTerminalService? cardTerminal = null)
     {
+        _cardTerminal = cardTerminal;
         _products = products;
         _payments = payments;
         _sales = sales;
@@ -251,7 +254,19 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
             return;
         }
 
-        var payment = new PaymentViewModel(Cart.ToSaleLines(), Cart.Total, methods, Customer, _sales, _dialogs, _logger, Cart.SaleDiscount);
+        ICardTerminalService? cardTerminal;
+        try
+        {
+            cardTerminal = await EnabledCardTerminalAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not read the card terminal settings");
+            await _dialogs.ShowMessageAsync("Payment Unavailable", "Unable to load the card terminal settings.\nPlease try again.");
+            return;
+        }
+
+        var payment = new PaymentViewModel(Cart.ToSaleLines(), Cart.Total, methods, Customer, _sales, _dialogs, _logger, Cart.SaleDiscount, cardTerminal);
         payment.Cancelled += (_, _) =>
         {
             Payment = null;
@@ -269,6 +284,10 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         };
         Payment = payment;
     }
+
+    /// <summary>The card terminal service when card payments on this register go through it, otherwise null.</summary>
+    private async Task<ICardTerminalService?> EnabledCardTerminalAsync() =>
+        _cardTerminal is not null && await _cardTerminal.IsEnabledAsync() ? _cardTerminal : null;
 
     private async Task ShowSaleCompleteAsync(CompletedSale sale)
     {
@@ -342,7 +361,18 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
             return;
         }
 
-        var lookup = new CustomerLookupViewModel(_customers, _payments, _logger);
+        ICardTerminalService? cardTerminal = null;
+        try
+        {
+            cardTerminal = await EnabledCardTerminalAsync();
+        }
+        catch (Exception ex)
+        {
+            // Looking up a customer still works; a card payment is then only recorded, as without a terminal.
+            _logger.LogError(ex, "Could not read the card terminal settings");
+        }
+
+        var lookup = new CustomerLookupViewModel(_customers, _payments, _logger, cardTerminal);
         lookup.Closed += (_, _) => CloseCustomerLookup();
         lookup.CustomerChosen += (_, account) =>
         {
@@ -356,7 +386,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
             CloseCustomerLookup();
             StatusMessage = $"Account payment {result.Amount:C} from {result.Account.Name}";
             await _dialogs.ShowMessageAsync("Payment Received",
-                $"{result.Amount:C} paid by {result.PaymentMethodName}\nfrom {result.Account.Name} (account {result.Account.AccountNumber}).\n\nNew balance: {result.Account.Balance:C}",
+                $"{result.Amount:C} paid by {result.PaymentMethodName}{(result.CardLabel is { } card ? $" ({card})" : "")}\nfrom {result.Account.Name} (account {result.Account.AccountNumber}).\n\nNew balance: {result.Account.Balance:C}",
                 "Done");
             FocusSearch();
         };
@@ -528,6 +558,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
             {
                 PaymentKind.Cash => $"GIVE BACK:  {refund.Total:C} cash",
                 PaymentKind.Account => $"{refund.Total:C} credited to {refund.CustomerName}'s account.\nNew balance: {refund.CustomerBalance:C}",
+                _ when refund.CardLabel is { } card => $"{refund.Total:C} was sent back to {card}.\nNothing more to do on the card terminal.",
                 _ => $"Refund {refund.Total:C} on the {refund.PaymentMethodName} terminal.",
             };
             if (await _dialogs.ShowMessageWithActionAsync("Refund Complete", $"{message}\n\nRefund {refund.RefundNumber}", "Done", "Print Refund Slip"))
@@ -618,6 +649,30 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         }
         if (CurrentShift is null && _session.HasPermission(Permission.RunShifts))
             await OpenShiftAsync();
+    }
+
+    /// <summary>
+    /// After login: tells an administrator when card payments went to the terminal but did not end up on a
+    /// saved sale (or got no answer), so they are not left for the bank statement to reveal.
+    /// </summary>
+    public async Task CheckCardPaymentsAsync()
+    {
+        if (_cardTerminal is null || !_session.HasPermission(Permission.ManageSettings)) return;
+        int count;
+        try
+        {
+            count = (await _cardTerminal.GetNeedingAttentionAsync()).Count;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not check for card payments that need attention");
+            return;
+        }
+        if (count == 0) return;
+        await _dialogs.ShowMessageAsync("Card Payments to Check",
+            (count == 1 ? "1 card payment needs" : $"{count} card payments need") +
+            " to be checked: the card terminal was used, but no sale was saved for it.\n\nOpen F3 → Administration → Settings → Card terminal.");
+        FocusSearch();
     }
 
     /// <summary>True when a shift is open; otherwise starts opening one (the cashier presses Pay again afterwards).</summary>

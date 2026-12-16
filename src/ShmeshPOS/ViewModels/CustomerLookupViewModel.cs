@@ -25,13 +25,17 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
     private readonly ICustomerService _customers;
     private readonly IPaymentService _payments;
     private readonly ILogger _logger;
+    private readonly ICardTerminalService? _cardTerminal;
     private CancellationTokenSource? _searchCts;
+    private CancellationTokenSource? _cardCancel;
 
-    public CustomerLookupViewModel(ICustomerService customers, IPaymentService payments, ILogger logger)
+    /// <param name="cardTerminal">Given when card payments on this register go through the card terminal.</param>
+    public CustomerLookupViewModel(ICustomerService customers, IPaymentService payments, ILogger logger, ICardTerminalService? cardTerminal = null)
     {
         _customers = customers;
         _payments = payments;
         _logger = logger;
+        _cardTerminal = cardTerminal;
     }
 
     // ---- Search ----------------------------------------------------------------------------
@@ -58,7 +62,7 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
     private string _paymentAmountText = "";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanConfirmPayment))]
+    [NotifyPropertyChangedFor(nameof(CanConfirmPayment), nameof(UsesCardTerminal), nameof(ConfirmPaymentText))]
     private PaymentMethodOptionViewModel? _paymentMethod;
 
     [ObservableProperty]
@@ -67,6 +71,19 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
 
     [ObservableProperty]
     private string? _errorMessage;
+
+    /// <summary>Shown over the payment panel while busy.</summary>
+    [ObservableProperty]
+    private string _busyText = "Recording payment…";
+
+    /// <summary>The customer is at the card terminal; the wait can be cancelled.</summary>
+    [ObservableProperty]
+    private bool _isWaitingForCard;
+
+    /// <summary>The selected method charges the card on the card terminal, from here.</summary>
+    public bool UsesCardTerminal => _cardTerminal is not null && PaymentMethod?.Method.Kind == PaymentKind.Card;
+
+    public string ConfirmPaymentText => UsesCardTerminal ? "CHARGE CARD" : "RECORD PAYMENT";
 
     public IReadOnlyList<PaymentMethodOptionViewModel> PaymentMethods { get; private set; } = [];
 
@@ -209,11 +226,35 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
     {
         if (!CanConfirmPayment || PayingCustomer is null || PaymentMethod is null) return;
 
+        var amount = PaymentAmount!.Value;
         IsBusy = true;
         ErrorMessage = null;
+        CardCharge? charge = null;
         try
         {
-            var result = await _customers.ReceivePaymentAsync(PayingCustomer.Id, PaymentAmount!.Value, PaymentMethod.Method.Id);
+            if (UsesCardTerminal)
+            {
+                // The card is charged first; the payment is recorded only once it is approved.
+                IsWaitingForCard = true;
+                BusyText = $"CARD  {amount:C}\nWaiting for the customer's card…";
+                _cardCancel = new CancellationTokenSource();
+                var progress = new Progress<string>(text =>
+                {
+                    if (IsWaitingForCard) BusyText = $"CARD  {amount:C}\n{text}";
+                });
+                charge = await _cardTerminal!.ChargeAsync(amount, progress, _cardCancel.Token);
+                IsWaitingForCard = false;
+                if (charge.Amount != amount)
+                {
+                    // Approved for less than was asked (not expected): record what was really charged.
+                    _logger.LogWarning("Account payment: asked the card for {Asked}, approved {Approved}", amount, charge.Amount);
+                    amount = charge.Amount;
+                }
+            }
+
+            BusyText = "Recording payment…";
+            var result = await _customers.ReceivePaymentAsync(PayingCustomer.Id, amount, PaymentMethod.Method.Id, default, charge?.CardTransactionId);
+            charge = null; // it now belongs to the recorded payment
             PaymentRecorded?.Invoke(this, result);
         }
         catch (PosException ex)
@@ -227,13 +268,39 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
         }
         finally
         {
+            IsWaitingForCard = false;
+            _cardCancel?.Dispose();
+            _cardCancel = null;
+
+            // Charged, but the payment could not be recorded: give the money back straight away.
+            if (charge is not null)
+            {
+                BusyText = "Taking back the card payment…";
+                ErrorMessage = await CardReversal.TryAsync(_cardTerminal!, charge, _logger) is { } failure
+                    ? $"{ErrorMessage}\n{failure}\nTell a manager: Administration → Settings → Card terminal."
+                    : $"{ErrorMessage}\nThe {charge.Amount:C} charged to {charge.CardLabel} was taken back.";
+            }
             IsBusy = false;
         }
+    }
+
+    /// <summary>Stops waiting for a card. The terminal answers "cancelled", or "approved" if the card got in first.</summary>
+    [RelayCommand]
+    private void CancelCard()
+    {
+        if (!IsWaitingForCard || _cardCancel is not { IsCancellationRequested: false } cancel) return;
+        cancel.Cancel();
+        BusyText = "Cancelling on the card terminal…";
     }
 
     [RelayCommand]
     private void Back()
     {
+        if (IsWaitingForCard)
+        {
+            CancelCard();
+            return;
+        }
         if (IsBusy) return;
         if (IsPaymentMode)
             PayingCustomer = null;

@@ -10,7 +10,7 @@
     <RootNamespace>ShmeshPOS</RootNamespace>
     <Product>Shmesh POS</Product>
     <AssemblyTitle>Shmesh POS</AssemblyTitle>
-    <Version>0.3.1</Version>
+    <Version>0.4.0</Version>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <UserSecretsId>shmesh-pos-dev</UserSecretsId>
     <ApplicationIcon>Resources\ShmeshPOS.ico</ApplicationIcon>
@@ -32,6 +32,7 @@
     <PackageReference Include="Serilog.Settings.Configuration" Version="9.0.0" />
     <PackageReference Include="Serilog.Sinks.Debug" Version="3.0.0" />
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.9" />
     <PackageReference Include="System.Text.Json" Version="9.0.9" />
   </ItemGroup>
 
@@ -49,5 +50,36 @@
   <ItemGroup>
     <InternalsVisibleTo Include="ShmeshPOS.Tests" />
   </ItemGroup>
+
+  <!--
+    The card terminal helper (CardBridge) is a separate 32-bit .NET Framework program, because the Cardknox SDK
+    only runs that way. It is built with the POS and copied next to it into a CardBridge folder; the POS starts
+    it for each card transaction. Nothing of it is loaded into the POS itself.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\ShmeshPOS.CardBridge\ShmeshPOS.CardBridge.csproj"
+                      ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true"
+                      Private="false"
+                      UndefineProperties="TargetFramework;RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishTrimmed;IncludeNativeLibrariesForSelfExtract" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <CardBridgeOutput>..\ShmeshPOS.CardBridge\bin\$(Configuration)\net48\</CardBridgeOutput>
+  </PropertyGroup>
+
+  <Target Name="CopyCardBridgeToOutput" AfterTargets="Build">
+    <ItemGroup>
+      <CardBridgeFile Include="$(CardBridgeOutput)**\*" Exclude="$(CardBridgeOutput)**\*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(CardBridgeFile)" DestinationFolder="$(OutDir)CardBridge\%(RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyCardBridgeToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <CardBridgePublishFile Include="$(CardBridgeOutput)**\*" Exclude="$(CardBridgeOutput)**\*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(CardBridgePublishFile)" DestinationFolder="$(PublishDir)CardBridge\%(RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

@@ -361,3 +361,8 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Cardknox / Sola Payment Engine SDK: not ours to publish. Put its DLLs in vendor\cardknox (see README, Card terminal).
+vendor/cardknox/
+# A copy of Cardknox's own PaymentForm program; its settings file holds a live merchant key.
+PaymentForm/
+PaymentForm.zip

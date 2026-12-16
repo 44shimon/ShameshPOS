@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using ShmeshPOS.Data;
 using ShmeshPOS.Infrastructure;
 using ShmeshPOS.Models;
@@ -22,6 +23,10 @@ public interface ISettingsService
     Task<TerminalPrintSettings> GetPrintSettingsAsync(string terminal, CancellationToken cancellationToken = default);
     Task SavePrintSettingsAsync(string terminal, TerminalPrintSettings settings, CancellationToken cancellationToken = default);
 
+    /// <summary>This register's card terminal: whether card payments go through it, and how it is connected.</summary>
+    Task<CardTerminalSettings> GetCardTerminalSettingsAsync(string terminal, CancellationToken cancellationToken = default);
+    Task SaveCardTerminalSettingsAsync(string terminal, CardTerminalSettings settings, CancellationToken cancellationToken = default);
+
     /// <summary>Most a customer may owe on their account unless they have their own limit.</summary>
     Task<decimal> GetDefaultCreditLimitAsync(CancellationToken cancellationToken = default);
 
@@ -36,8 +41,11 @@ public class SettingsService(
     IDbContextFactory<PosDbContext> dbFactory,
     ISessionService session,
     TimeProvider clock,
-    ILogger<SettingsService> logger) : ISettingsService
+    ILogger<SettingsService> logger,
+    IOptions<CardOptions>? cardOptionsOrDefault = null) : ISettingsService
 {
+    private readonly IOptions<CardOptions> cardOptions = cardOptionsOrDefault ?? Options.Create(new CardOptions());
+
     public const string DefaultCreditLimitKey = "customers.default_credit_limit";
     public const string ReceiptHeaderKey = "receipt.header";
     public const string ReceiptFooterKey = "receipt.footer";
@@ -131,6 +139,48 @@ public class SettingsService(
         logger.LogInformation("Admin {AdminId} set receipt printer for {Terminal} to {Printer} (auto-print {AutoPrint})",
             admin.Id, terminal, settings.PrinterName ?? "Windows default", settings.AutoPrint);
     }
+
+    public async Task<CardTerminalSettings> GetCardTerminalSettingsAsync(string terminal, CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var prefix = CardPrefix(terminal);
+        var values = await db.StoreSettings.AsNoTracking()
+            .Where(s => s.Key.StartsWith(prefix))
+            .ToDictionaryAsync(s => s.Key[prefix.Length..], s => s.Value, cancellationToken);
+        string Value(string name) => values.GetValueOrDefault(name, "");
+
+        return new CardTerminalSettings(
+            Value("enabled") == "true",
+            Value("device"),
+            Enum.TryParse<CardConnection>(Value("connection"), out var connection) ? connection : CardConnection.Auto,
+            Value("com"), Value("baud"), Value("ip"), Value("port"),
+            Value("window") == "true");
+    }
+
+    public async Task SaveCardTerminalSettingsAsync(string terminal, CardTerminalSettings settings, CancellationToken cancellationToken = default)
+    {
+        var admin = RequireSettings();
+        var s = settings.Normalized();
+        if (s.Problem(cardOptions.Value.AllowSimulator) is { } problem)
+            throw new PosException(problem);
+
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var prefix = CardPrefix(terminal);
+        await WriteAsync(db, prefix + "enabled", s.Enabled ? "true" : "false", cancellationToken);
+        await WriteAsync(db, prefix + "device", s.Device, cancellationToken);
+        await WriteAsync(db, prefix + "connection", s.Connection.ToString(), cancellationToken);
+        await WriteAsync(db, prefix + "com", s.ComPort, cancellationToken);
+        await WriteAsync(db, prefix + "baud", s.Baud, cancellationToken);
+        await WriteAsync(db, prefix + "ip", s.IpAddress, cancellationToken);
+        await WriteAsync(db, prefix + "port", s.Port, cancellationToken);
+        await WriteAsync(db, prefix + "window", s.ShowVendorWindow ? "true" : "false", cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Admin {AdminId} set the card terminal for {Terminal}: enabled {Enabled}, {Device}, {Connection} {Address}",
+            admin.Id, terminal, s.Enabled, s.Device, s.Connection,
+            s.Connection switch { CardConnection.Com => s.ComPort, CardConnection.Network => $"{s.IpAddress}:{s.Port}", _ => "" });
+    }
+
+    private static string CardPrefix(string terminal) => $"card.{terminal.Trim().ToLowerInvariant()}.";
 
     private static string DrawerKey(string terminal) => $"printer.{terminal.Trim().ToLowerInvariant()}.drawer";
 

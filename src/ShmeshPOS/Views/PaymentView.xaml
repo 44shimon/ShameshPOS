@@ -116,7 +116,7 @@
 
                     <!-- Card / other -->
                     <TextBlock Margin="0,14,0,0" FontSize="17" TextWrapping="Wrap" Foreground="{StaticResource MutedTextBrush}"
-                               Text="Process the amount on the card terminal, then press COMPLETE. Enter less to pay the rest another way."
+                               Text="{Binding CardInstruction}"
                                Visibility="{Binding IsCardOrOther, Converter={StaticResource BoolToVisibility}}" />
 
                     <!-- Charge to account -->
@@ -168,10 +168,15 @@
                     <controls:NumericKeypad Command="{Binding KeypadCommand}" ShowDecimal="True" Margin="0,40,0,0" />
                 </DockPanel>
 
-                <!-- Busy veil while the sale is being written -->
-                <Border Grid.ColumnSpan="3" Background="#CCFFFFFF" CornerRadius="12"
+                <!-- Busy veil while the sale is being written, or while the customer is at the card terminal -->
+                <Border Grid.ColumnSpan="3" Background="#E6FFFFFF" CornerRadius="12"
                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
-                    <TextBlock Text="Completing sale…" Style="{StaticResource Heading}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding BusyText}" Style="{StaticResource Heading}" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="700" />
+                        <Button Content="Cancel Card Payment  (Esc)" Style="{StaticResource PosButton}" Margin="0,28,0,0" Height="64" MinWidth="320"
+                                HorizontalAlignment="Center" Command="{Binding CancelCardCommand}"
+                                Visibility="{Binding IsWaitingForCard, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
                 </Border>
             </Grid>
         </Border>

@@ -14,7 +14,8 @@ public sealed record SaleLineInput(int ProductId, string ProductName, decimal Un
 /// <summary>One part of the payment.</summary>
 /// <param name="Amount">Amount applied to the sale. Null means "whatever is still due".</param>
 /// <param name="CashReceived">Cash handed over, for cash payments; anything above the amount is given back as change.</param>
-public sealed record PaymentInput(int PaymentMethodId, decimal? Amount, decimal? CashReceived = null);
+/// <param name="CardTransactionId">The approved charge on the card terminal that this payment is (see <see cref="ICardTerminalService"/>).</param>
+public sealed record PaymentInput(int PaymentMethodId, decimal? Amount, decimal? CashReceived = null, long? CardTransactionId = null);
 
 /// <param name="Payments">One or more payments that together cover the total, e.g. cash then card.</param>
 public sealed record CompleteSaleRequest(
@@ -82,6 +83,10 @@ public class SaleService(
                 throw new PosException("That payment method is not available.");
 
             var payments = ApplyPayments(request.Payments, methods, totals.Total);
+
+            // Charges taken on the card terminal: each must be approved, for this amount, and not used before.
+            foreach (var p in payments.Where(p => p.CardTransactionId is not null))
+                await CardLedger.LockForAttachAsync(db, p.CardTransactionId!.Value, p.Amount, cancellationToken);
 
             await EnsureProductsAvailableAsync(db, request.Lines, cancellationToken);
 
@@ -152,6 +157,7 @@ public class SaleService(
                     Amount = p.Amount,
                     CashReceived = p.CashReceived,
                     ChangeGiven = p.Change,
+                    CardTransactionId = p.CardTransactionId,
                     CreatedAt = now,
                 }).ToList(),
             };
@@ -202,7 +208,7 @@ public class SaleService(
         }
     }
 
-    private sealed record AppliedPayment(PaymentMethod Method, decimal Amount, decimal? CashReceived, decimal? Change);
+    private sealed record AppliedPayment(PaymentMethod Method, decimal Amount, decimal? CashReceived, decimal? Change, long? CardTransactionId = null);
 
     /// <summary>
     /// Works out what each payment pays, in order. Together they must cover the total exactly; only cash can be
@@ -242,9 +248,15 @@ public class SaleService(
             if (change > 0 && amount != remaining)
                 throw new PosException("Change can only be given on the payment that settles the sale.");
 
-            applied.Add(new AppliedPayment(method, amount, cashReceived, change));
+            if (input.CardTransactionId is not null && method.Kind != PaymentKind.Card)
+                throw new PosException($"{method.Name} can't be paid with a card terminal charge.");
+
+            applied.Add(new AppliedPayment(method, amount, cashReceived, change, input.CardTransactionId));
             remaining -= amount;
         }
+
+        if (applied.Where(p => p.CardTransactionId is not null).GroupBy(p => p.CardTransactionId).Any(g => g.Count() > 1))
+            throw new PosException("The same card charge is listed twice.");
 
         if (remaining > 0)
             throw new PosException(applied.Count == 1 && applied[0].Method.Kind == PaymentKind.Cash

@@ -59,7 +59,7 @@ public partial class App : Application, IApplicationControl
         }
     }
 
-    private static IHost BuildHost(string[] args)
+    internal static IHost BuildHost(string[] args)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
         {
@@ -95,6 +95,7 @@ public partial class App : Application, IApplicationControl
         builder.Services.Configure<SeedOptions>(builder.Configuration.GetSection(SeedOptions.SectionName));
         builder.Services.Configure<BackupOptions>(builder.Configuration.GetSection(BackupOptions.SectionName));
         builder.Services.Configure<UpdateOptions>(builder.Configuration.GetSection(UpdateOptions.SectionName));
+        builder.Services.Configure<CardOptions>(builder.Configuration.GetSection(CardOptions.SectionName));
 
         var connectionString = builder.Configuration.GetConnectionString(DbConfigurator.ConnectionStringName);
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -119,6 +120,12 @@ public partial class App : Application, IApplicationControl
         builder.Services.AddSingleton<IImportService, ImportService>();
         builder.Services.AddSingleton<IReportService, ReportService>();
         builder.Services.AddSingleton<IHeldSaleService, HeldSaleService>();
+        // Card terminal: its own folder under ProgramData holds the encrypted key and whatever the SDK writes.
+        var cardDirectory = Path.Combine(DataDirectory, "card");
+        builder.Services.AddSingleton<ICardKeyStore>(_ => new DpapiCardKeyStore(cardDirectory));
+        builder.Services.AddSingleton<ICardBridge>(sp => new CardBridgeProcess(
+            sp.GetRequiredService<IOptions<CardOptions>>(), sp.GetRequiredService<ILogger<CardBridgeProcess>>(), cardDirectory));
+        builder.Services.AddSingleton<ICardTerminalService, CardTerminalService>();
         builder.Services.AddSingleton<IRefundService, RefundService>();
         builder.Services.AddSingleton<IShiftService, ShiftService>();
         builder.Services.AddSingleton<IStockService, StockService>();
