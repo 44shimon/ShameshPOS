@@ -96,7 +96,11 @@ internal sealed class FakeCardTerminal : ICardTerminalService
     public Func<decimal, CancellationToken, Task<CardCharge>>? OnCharge { get; set; }
     public Exception? ReverseFailure { get; set; }
 
+    /// <summary>What the service reports about how the card is read (a terminal unless a test says otherwise).</summary>
+    public bool OnScreen { get; set; }
+
     public Task<bool> IsEnabledAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+    public Task<bool> UsesPaymentScreenAsync(CancellationToken cancellationToken = default) => Task.FromResult(OnScreen);
     public Task<bool> RefundsByHandAsync(CancellationToken cancellationToken = default) => Task.FromResult(false);
     public Task SettleAsync(long cardTransactionId, bool wentThrough, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
@@ -158,6 +162,29 @@ public class CardSettingsTests
         // The simulator charges nothing, so it must be allowed on purpose.
         Assert.Contains("testing only", new CardTerminalSettings(true, "Simulator").Problem(allowSimulator: false));
         Assert.Null(new CardTerminalSettings(true, "simulator").Problem(allowSimulator: true));
+    }
+
+    [Fact]
+    public void Cardknoxs_payment_screen_needs_no_terminal_model_or_connection()
+    {
+        var screen = new CardTerminalSettings(true, CardTerminalSettings.ScreenDevice);
+        Assert.True(screen.IsScreen);
+        Assert.False(screen.IsSimulator);
+        Assert.Null(screen.Problem(allowSimulator: false));
+        Assert.Null(new CardTerminalSettings(true, "paymentscreen", CardConnection.Network).Problem(false)); // no IP address to ask for
+        Assert.False(new CardTerminalSettings(true, "Verifone_P400.4").IsScreen);
+
+        // The connection and the troubleshooting window belong to a terminal: nothing of them is kept.
+        var tidy = new CardTerminalSettings(true, " paymentscreen ", CardConnection.Com, "COM9", "9600", "10.0.0.1", "9001", ShowVendorWindow: true).Normalized();
+        Assert.Equal(screen, tidy);
+
+        // Typing a card takes longer than a tap, but the screen always closes before the POS gives up on the
+        // helper program: an idle screen must end as "not charged", never as an unknown outcome.
+        var terminal = new CardTerminalSettings(true, "Verifone_P400.4");
+        Assert.Equal(120, CardBridgeProcess.TimeoutSeconds(terminal, new CardOptions()));
+        Assert.Equal(240, CardBridgeProcess.TimeoutSeconds(screen, new CardOptions()));
+        Assert.Equal(400, CardBridgeProcess.TimeoutSeconds(screen, new CardOptions { TerminalTimeoutSeconds = 400, BridgeTimeoutSeconds = 600 }));
+        Assert.Equal(90, CardBridgeProcess.TimeoutSeconds(screen, new CardOptions { BridgeTimeoutSeconds = 120 }));
     }
 
     [Fact]
@@ -337,6 +364,17 @@ public class CardBridgeProcessTests : IDisposable
     }
 
     [Fact]
+    public async Task Cardknoxs_payment_screen_is_not_opened_and_nothing_is_sent_without_a_key()
+    {
+        var screen = new CardTerminalSettings(true, CardTerminalSettings.ScreenDevice);
+        var answer = await Bridge().RunAsync(new CardBridgeCall("sale", screen, null, 4.00m, "INV9"));
+
+        Assert.Equal("E", answer.Result);
+        Assert.True(answer.FailedToConnect); // nothing went to Cardknox, so nothing can have been charged
+        Assert.False(answer.IsUnknown);
+    }
+
+    [Fact]
     public async Task Cancel_at_the_register_stops_the_wait_for_a_card()
     {
         using var cancel = new CancellationTokenSource();
@@ -400,10 +438,10 @@ public class CardPaymentScreenTests
 
     public CardPaymentScreenTests() => CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
 
-    private PaymentViewModel Screen(bool withTerminal = true)
+    private PaymentViewModel Screen(bool withTerminal = true, bool onScreen = false)
     {
         var vm = new PaymentViewModel([new SaleLineInput(1, "Coke", 5.50m, 0m, 1)], 5.50m, [Cash, Card, Gift], null, _sales, _dialogs,
-            NullLogger.Instance, null, withTerminal ? _terminal : null);
+            NullLogger.Instance, null, withTerminal ? _terminal : null, onScreen);
         vm.SelectMethodCommand.Execute(vm.Methods.Single(m => m.Method.Kind == PaymentKind.Card));
         return vm;
     }
@@ -645,6 +683,62 @@ public class CardPaymentScreenTests
         Assert.Contains("cancelled", vm.ErrorMessage);
         Assert.Empty(_sales.Requests);
     }
+
+    [Fact]
+    public async Task With_Cardknoxs_payment_screen_the_cashier_is_told_to_type_or_swipe_there()
+    {
+        Assert.Contains("on the terminal", Screen().CardInstruction);
+        Assert.Contains("on the card terminal, then press COMPLETE", Screen(withTerminal: false, onScreen: true).CardInstruction); // off is off
+
+        var waiting = new TaskCompletionSource<CardCharge>();
+        _terminal.OnCharge = (_, _) => waiting.Task;
+        var vm = Screen(onScreen: true);
+        Assert.Contains("Cardknox's payment screen opens", vm.CardInstruction);
+        Assert.Contains("swipe", vm.CardInstruction);
+        Assert.Equal("CHARGE $5.50", vm.ActionText);
+
+        var charging = vm.CompleteCommand.ExecuteAsync(null);
+        Assert.True(vm.IsWaitingForCard);
+        Assert.Contains("$5.50", vm.BusyText);
+        Assert.Contains("Cardknox's screen", vm.BusyText);
+        Assert.Contains("close that screen", vm.BusyText);
+
+        waiting.SetResult(new CardCharge(7, 5.50m, "Visa ••1111", "OK1234", "5000000001"));
+        await charging.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(7, Assert.Single(Assert.Single(_sales.Requests).Payments).CardTransactionId);
+    }
+
+    [Fact]
+    public async Task Nothing_typed_or_swiped_reaches_the_payment_screen_while_a_card_is_being_charged()
+    {
+        var waiting = new TaskCompletionSource<CardCharge>();
+        _terminal.OnCharge = (_, cancel) =>
+        {
+            cancel.Register(() => waiting.TrySetException(new CardDeclinedException("Transaction cancelled\nThe card was not charged.")));
+            return waiting.Task;
+        };
+        var vm = Screen(onScreen: true);
+        var amountBefore = vm.AmountText;
+
+        var charging = vm.CompleteCommand.ExecuteAsync(null);
+        Assert.True(vm.IsWaitingForCard);
+
+        // A USB swiper types the card like a keyboard and ends with Enter. If the POS has the keyboard and not
+        // Cardknox's screen, every key is swallowed: with the amount box focused or not.
+        foreach (var key in new[] { Key.D4, Key.D1, Key.NumPad1, Key.B, Key.OemQuestion, Key.Enter, Key.F8, Key.Back })
+        {
+            Assert.True(vm.HandleKey(key, textInputFocused: true));
+            Assert.True(vm.HandleKey(key, textInputFocused: false));
+        }
+        Assert.Equal(amountBefore, vm.AmountText);
+        Assert.True(vm.IsWaitingForCard);
+        Assert.Single(_terminal.Charged); // Enter did not start a second charge
+
+        Assert.True(vm.HandleKey(Key.Escape, true)); // Esc still cancels
+        await charging.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(vm.IsWaitingForCard);
+        Assert.Empty(_sales.Requests);
+    }
 }
 
 // ---- Card terminal service against a real database ------------------------------------------------
@@ -715,6 +809,58 @@ public class CardTerminalIntegrationTests : PostgresTestBase
         // The key is never in the database.
         await using var db = DbFactory.CreateDbContext();
         Assert.DoesNotContain(await db.StoreSettings.ToListAsync(), s => s.Value.Contains(_keys.Load()!));
+    }
+
+    [PostgresFact]
+    public async Task Cardknoxs_payment_screen_charges_and_refunds_without_a_terminal()
+    {
+        Assert.False(await Cards().UsesPaymentScreenAsync()); // off
+        await EnableAsync();
+        Assert.False(await Cards().UsesPaymentScreenAsync()); // a terminal
+
+        await EnableAsync(CardTerminalSettings.ScreenDevice);
+        Assert.Equal(new CardTerminalSettings(true, CardTerminalSettings.ScreenDevice), await Settings().GetCardTerminalSettingsAsync(Register));
+        Assert.True(await Cards().IsEnabledAsync());
+        Assert.True(await Cards().UsesPaymentScreenAsync());
+
+        // The key test needs no model or connection.
+        _bridge.Respond = call => call.Op == "test" ? new CardBridgeResponse("A", "Cardknox accepted the key.") : _bridge.Approve(call);
+        Assert.Contains("accepted the key", await Cards().TestAsync(new CardTerminalSettings(false, CardTerminalSettings.ScreenDevice), null));
+
+        var (_, _, _, card) = await FixturesAsync();
+        var (sale, charge) = await CardSaleAsync();
+        var sent = _bridge.Calls.Single(c => c.Op == "sale");
+        Assert.True(sent.Terminal.IsScreen);
+        Assert.Equal(_keys.Load(), sent.Key);
+        Assert.Equal(charge.Amount, sent.Amount);
+
+        // The money goes back by the reference number, exactly as for a charge made on a terminal.
+        var coke = (await Refunds().FindSaleAsync(sale.ReceiptNumber)).Lines.Single(l => l.Name == "Coke");
+        await Refunds().RefundAsync(new RefundRequest(sale.SaleId, [new RefundLineRequest(coke.SaleItemId, 1)], card.Id, null));
+        var refund = _bridge.Calls.Single(c => c.Op == "refund");
+        Assert.Equal(charge.RefNum, refund.RefNum);
+
+        // Without a key the screen is never opened.
+        _keys.Clear();
+        var noKey = await Assert.ThrowsAsync<CardDeclinedException>(() => Cards().ChargeAsync(5.50m));
+        Assert.Contains("No Cardknox key", noKey.Message);
+        Assert.Single(_bridge.Calls, c => c.Op == "sale");
+    }
+
+    [PostgresFact]
+    public async Task A_key_that_Cardknox_does_not_know_is_explained_to_the_cashier()
+    {
+        await EnableAsync(CardTerminalSettings.ScreenDevice);
+        // Word for word what Cardknox answered to a made-up key when the payment screen was opened.
+        _bridge.Respond = _ => new CardBridgeResponse("E", "Device Error: Specified Key Not Found (11255343144)");
+
+        var refused = await Assert.ThrowsAsync<CardDeclinedException>(() => Cards().ChargeAsync(5.50m));
+
+        Assert.Contains("Specified Key Not Found", refused.Message);
+        Assert.Contains("does not accept the key saved on this register", refused.Message);
+        Assert.Contains("The card was not charged.", refused.Message);
+        await using var db = DbFactory.CreateDbContext();
+        Assert.Equal(CardTransactionStatus.Failed, (await db.CardTransactions.SingleAsync()).Status);
     }
 
     [PostgresFact]

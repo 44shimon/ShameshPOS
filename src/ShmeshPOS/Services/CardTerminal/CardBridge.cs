@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -65,6 +66,15 @@ public class CardBridgeProcess(IOptions<CardOptions> options, ILogger<CardBridge
 {
     public const string Marker = "@@POS ";
 
+    /// <summary>
+    /// How long Cardknox's payment screen stays open by default. Typing a card (or reading one out on the phone)
+    /// takes longer than a tap on a terminal.
+    /// </summary>
+    public const int ScreenTimeoutSeconds = 240;
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
     public string BridgePath => string.IsNullOrWhiteSpace(options.Value.BridgePath)
         ? Path.Combine(AppContext.BaseDirectory, "CardBridge", "ShmeshPOS.CardBridge.exe")
         : options.Value.BridgePath;
@@ -101,6 +111,11 @@ public class CardBridgeProcess(IOptions<CardOptions> options, ILogger<CardBridge
 
         using (process)
         {
+            // Cardknox's payment screen must take the keyboard from the POS: a USB swiper types the card into
+            // whichever window has it. Windows lets the helper come to the front only if the POS allows it.
+            if (call is { Op: "sale", Terminal.IsScreen: true })
+                AllowSetForegroundWindow(process.Id);
+
             var errors = new StringBuilder();
             process.ErrorDataReceived += (_, e) =>
             {
@@ -212,9 +227,22 @@ public class CardBridgeProcess(IOptions<CardOptions> options, ILogger<CardBridge
             ["baud"] = t.Baud.Length > 0 ? t.Baud : CardTerminalSettings.DefaultBaud,
             ["ip"] = t.IpAddress,
             ["port"] = t.Port.Length > 0 ? t.Port : CardTerminalSettings.DefaultNetworkPort,
-            ["timeoutMs"] = (Math.Clamp(options.Value.TerminalTimeoutSeconds, 30, 600) * 1000).ToString(CultureInfo.InvariantCulture),
+            ["timeoutMs"] = (TimeoutSeconds(t, options.Value) * 1000).ToString(CultureInfo.InvariantCulture),
             ["showWindow"] = t.ShowVendorWindow ? "true" : "false",
         });
+    }
+
+    /// <summary>
+    /// How long the terminal, or Cardknox's payment screen, waits for a card. The screen gets longer, but always
+    /// ends before the POS gives up on the helper program, so that an idle screen is a plain "not charged" and
+    /// not an unknown outcome.
+    /// </summary>
+    internal static int TimeoutSeconds(CardTerminalSettings terminal, CardOptions options)
+    {
+        var seconds = Math.Clamp(options.TerminalTimeoutSeconds, 30, 600);
+        if (!terminal.IsScreen) return seconds;
+        var helperLimit = Math.Max(30, options.BridgeTimeoutSeconds);
+        return Math.Clamp(Math.Max(seconds, ScreenTimeoutSeconds), 30, Math.Max(30, helperLimit - 30));
     }
 
     private static CardBridgeResponse ToResponse(JsonElement root) => new(

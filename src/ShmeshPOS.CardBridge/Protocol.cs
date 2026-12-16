@@ -37,6 +37,12 @@ namespace ShmeshPOS.CardBridge
 
         public bool IsSimulator => string.Equals(Device, "Simulator", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// No terminal: the card is typed into Cardknox's own payment window on this computer, or swiped on a
+        /// USB (keyboard) swiper while that window is open.
+        /// </summary>
+        public bool IsScreen => string.Equals(Device, "PaymentScreen", StringComparison.OrdinalIgnoreCase);
+
         public static BridgeRequest Parse(string json)
         {
             var map = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json)

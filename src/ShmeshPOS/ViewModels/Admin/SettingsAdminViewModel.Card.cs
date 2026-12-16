@@ -8,14 +8,18 @@ using ShmeshPOS.Services;
 namespace ShmeshPOS.ViewModels.Admin;
 
 /// <summary>
-/// Settings → Card terminal (this register only): the terminal model and how it is connected, the Cardknox
-/// key, a test, and the card transactions an administrator has to look at.
+/// Settings → Card terminal (this register only): how the card is read (a terminal, or Cardknox's payment
+/// screen), the terminal model and how it is connected, the Cardknox key, a test, and the card transactions
+/// an administrator has to look at.
 /// </summary>
 public partial class SettingsAdminViewModel
 {
     public const string ConnectionAuto = "USB (found automatically)";
     public const string ConnectionCom = "COM port";
     public const string ConnectionNetwork = "Network (IP address)";
+
+    public const string EntryTerminal = "On a card terminal";
+    public const string EntryScreen = "On Cardknox's payment screen (type the card, or swipe it on a USB swiper)";
 
     private ICardTerminalService? _cards;
     private ICardKeyStore? _cardKeys;
@@ -25,6 +29,12 @@ public partial class SettingsAdminViewModel
     public bool HasCardTerminal => _cards is not null && _cardKeys is not null;
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsDirty))] private bool _cardEnabled;
+
+    /// <summary><see cref="EntryTerminal"/> or <see cref="EntryScreen"/>.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDirty), nameof(IsCardScreen), nameof(ShowCardTerminalFields), nameof(IsCardSimulator),
+        nameof(ShowCardCom), nameof(ShowCardNetwork), nameof(CardTestLabel), nameof(CardTestBusyText), nameof(CardTestHint))]
+    private string _cardEntry = EntryTerminal;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsDirty), nameof(IsCardSimulator), nameof(ShowCardCom), nameof(ShowCardNetwork))]
@@ -53,13 +63,26 @@ public partial class SettingsAdminViewModel
     private IReadOnlyList<CardAttentionItem> _cardAttention = [];
 
     public IReadOnlyList<string> CardConnections { get; } = [ConnectionAuto, ConnectionCom, ConnectionNetwork];
+    public IReadOnlyList<string> CardEntries { get; } = [EntryTerminal, EntryScreen];
 
-    public bool IsCardSimulator => string.Equals(CardDevice.Trim(), CardTerminalSettings.SimulatorDevice, StringComparison.OrdinalIgnoreCase);
-    public bool ShowCardCom => !IsCardSimulator && CardConnection == ConnectionCom;
-    public bool ShowCardNetwork => !IsCardSimulator && CardConnection == ConnectionNetwork;
+    /// <summary>No terminal: the card is typed or swiped on Cardknox's own payment screen.</summary>
+    public bool IsCardScreen => CardEntry == EntryScreen;
+
+    /// <summary>The model, connection and troubleshooting window only mean something for a terminal.</summary>
+    public bool ShowCardTerminalFields => !IsCardScreen;
+
+    public bool IsCardSimulator => !IsCardScreen && string.Equals(CardDevice.Trim(), CardTerminalSettings.SimulatorDevice, StringComparison.OrdinalIgnoreCase);
+    public bool ShowCardCom => !IsCardScreen && !IsCardSimulator && CardConnection == ConnectionCom;
+    public bool ShowCardNetwork => !IsCardScreen && !IsCardSimulator && CardConnection == ConnectionNetwork;
     public bool HasCardAttention => CardAttention.Count > 0;
 
-    private string CardSnapshot() => string.Join("|", CardEnabled, CardDevice, CardConnection, CardComPort, CardBaud, CardIpAddress, CardPort,
+    public string CardTestLabel => IsCardScreen ? "Test Key" : "Test Terminal";
+    public string CardTestBusyText => IsCardScreen ? "Checking the key with Cardknox…" : "Talking to the card terminal…";
+    public string CardTestHint => IsCardScreen
+        ? "The test checks the key with Cardknox, using what is on this screen. It charges nothing and does not open Cardknox's payment screen."
+        : "The test checks the key with Cardknox and shows a message on the terminal, using what is on this screen. It charges nothing.";
+
+    private string CardSnapshot() => string.Join("|", CardEnabled, CardEntry, CardDevice, CardConnection, CardComPort, CardBaud, CardIpAddress, CardPort,
         CardShowWindow, CardKeyText.Length > 0);
 
     private async Task LoadCardAsync()
@@ -69,11 +92,12 @@ public partial class SettingsAdminViewModel
 
         var devices = CardTerminalSettings.KnownDevices.ToList();
         if (_allowCardSimulator) devices.Add(CardTerminalSettings.SimulatorDevice);
-        if (card.Device.Length > 0 && !devices.Contains(card.Device, StringComparer.OrdinalIgnoreCase)) devices.Add(card.Device);
+        if (card.Device.Length > 0 && !card.IsScreen && !devices.Contains(card.Device, StringComparer.OrdinalIgnoreCase)) devices.Add(card.Device);
         CardDevices = devices;
 
         CardEnabled = card.Enabled;
-        CardDevice = card.Device;
+        CardEntry = card.IsScreen ? EntryScreen : EntryTerminal;
+        CardDevice = card.IsScreen ? "" : card.Device;
         CardConnection = card.Connection switch
         {
             Services.CardConnection.Com => ConnectionCom,
@@ -112,7 +136,7 @@ public partial class SettingsAdminViewModel
 
     /// <summary>The card terminal settings as they are on screen.</summary>
     private CardTerminalSettings CardOnScreen() => new CardTerminalSettings(
-        CardEnabled, CardDevice,
+        CardEnabled, IsCardScreen ? CardTerminalSettings.ScreenDevice : CardDevice,
         CardConnection == ConnectionCom ? Services.CardConnection.Com
             : CardConnection == ConnectionNetwork ? Services.CardConnection.Network
             : Services.CardConnection.Auto,
@@ -133,7 +157,7 @@ public partial class SettingsAdminViewModel
             return ex.Message;
         }
         if (card is { Enabled: true, IsSimulator: false } && CardKeyText.Trim().Length == 0 && _cardKeys!.Load() is null)
-            return "Card terminal: enter the Cardknox key before turning the terminal on.";
+            return "Card terminal: enter the Cardknox key before turning card payments on.";
         return null;
     }
 
@@ -159,7 +183,7 @@ public partial class SettingsAdminViewModel
         StatusMessage = null;
         if (CardEnabled && !IsCardSimulator)
         {
-            ErrorMessage = "Turn the card terminal off and save first; it cannot work without the key.";
+            ErrorMessage = "Turn card payments off and save first; they cannot work without the key.";
             return;
         }
         if (!await _dialogs.ConfirmAsync("Remove the Cardknox Key",

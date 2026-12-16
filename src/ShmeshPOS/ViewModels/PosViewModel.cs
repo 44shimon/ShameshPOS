@@ -255,9 +255,11 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         }
 
         ICardTerminalService? cardTerminal;
+        bool cardOnScreen;
         try
         {
             cardTerminal = await EnabledCardTerminalAsync();
+            cardOnScreen = cardTerminal is not null && await cardTerminal.UsesPaymentScreenAsync();
         }
         catch (Exception ex)
         {
@@ -266,7 +268,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
             return;
         }
 
-        var payment = new PaymentViewModel(Cart.ToSaleLines(), Cart.Total, methods, Customer, _sales, _dialogs, _logger, Cart.SaleDiscount, cardTerminal);
+        var payment = new PaymentViewModel(Cart.ToSaleLines(), Cart.Total, methods, Customer, _sales, _dialogs, _logger, Cart.SaleDiscount, cardTerminal, cardOnScreen);
         payment.Cancelled += (_, _) =>
         {
             Payment = null;
@@ -362,9 +364,12 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         }
 
         ICardTerminalService? cardTerminal = null;
+        var cardOnScreen = false;
         try
         {
-            cardTerminal = await EnabledCardTerminalAsync();
+            var enabled = await EnabledCardTerminalAsync();
+            cardOnScreen = enabled is not null && await enabled.UsesPaymentScreenAsync();
+            cardTerminal = enabled;
         }
         catch (Exception ex)
         {
@@ -372,7 +377,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
             _logger.LogError(ex, "Could not read the card terminal settings");
         }
 
-        var lookup = new CustomerLookupViewModel(_customers, _payments, _logger, cardTerminal);
+        var lookup = new CustomerLookupViewModel(_customers, _payments, _logger, cardTerminal, cardOnScreen);
         lookup.Closed += (_, _) => CloseCustomerLookup();
         lookup.CustomerChosen += (_, account) =>
         {

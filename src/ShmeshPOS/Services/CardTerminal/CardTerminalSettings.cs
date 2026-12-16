@@ -20,7 +20,10 @@ public enum CardConnection
 /// The Cardknox key is not part of this: it never goes into the database (see <see cref="ICardKeyStore"/>).
 /// </summary>
 /// <param name="Enabled">Card payments on this register go through the terminal.</param>
-/// <param name="Device">The SDK's name for the terminal model, e.g. Verifone_P400.4.</param>
+/// <param name="Device">
+/// The SDK's name for the terminal model, e.g. Verifone_P400.4; or <see cref="ScreenDevice"/> when there is no
+/// terminal and the card is typed or swiped on Cardknox's own payment screen on this computer.
+/// </param>
 /// <param name="ShowVendorWindow">Show Cardknox's own window while the card is read, for troubleshooting.</param>
 public sealed partial record CardTerminalSettings(
     bool Enabled,
@@ -33,6 +36,13 @@ public sealed partial record CardTerminalSettings(
     bool ShowVendorWindow = false)
 {
     public const string SimulatorDevice = "Simulator";
+
+    /// <summary>
+    /// Not a terminal: Cardknox's own payment window opens on the register's screen and the card is typed
+    /// there, or swiped on a USB (keyboard) swiper. The window sends the card to Cardknox itself, so the POS
+    /// never sees a card number this way either.
+    /// </summary>
+    public const string ScreenDevice = "PaymentScreen";
     public const string DefaultBaud = "115200";
     public const string DefaultNetworkPort = "9001";
 
@@ -46,6 +56,10 @@ public sealed partial record CardTerminalSettings(
     ];
 
     public bool IsSimulator => string.Equals(Device.Trim(), SimulatorDevice, StringComparison.OrdinalIgnoreCase);
+    public bool IsScreen => string.Equals(Device.Trim(), ScreenDevice, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A real terminal that is plugged in somewhere, so the connection settings apply.</summary>
+    private bool HasConnection => !IsSimulator && !IsScreen;
 
     [GeneratedRegex(@"^[A-Za-z0-9_.]{3,40}$")]
     private static partial Regex DevicePattern();
@@ -59,11 +73,14 @@ public sealed partial record CardTerminalSettings(
     /// <summary>Tidied copy: trimmed, and connection details that don't apply are dropped.</summary>
     public CardTerminalSettings Normalized() => this with
     {
-        Device = Device.Trim(),
-        ComPort = Connection == CardConnection.Com ? ComPort.Trim().ToUpperInvariant() : "",
-        Baud = Connection == CardConnection.Com ? Baud.Trim() : "",
-        IpAddress = Connection == CardConnection.Network ? IpAddress.Trim() : "",
-        Port = Connection == CardConnection.Network ? Port.Trim() : "",
+        Device = IsScreen ? ScreenDevice : Device.Trim(),
+        Connection = HasConnection ? Connection : CardConnection.Auto,
+        ComPort = HasConnection && Connection == CardConnection.Com ? ComPort.Trim().ToUpperInvariant() : "",
+        Baud = HasConnection && Connection == CardConnection.Com ? Baud.Trim() : "",
+        IpAddress = HasConnection && Connection == CardConnection.Network ? IpAddress.Trim() : "",
+        Port = HasConnection && Connection == CardConnection.Network ? Port.Trim() : "",
+        // Cardknox's screen is always shown when it is how the card is entered; the option is for terminals.
+        ShowVendorWindow = HasConnection && ShowVendorWindow,
     };
 
     /// <summary>Why these settings can't be used, or null when they can.</summary>
@@ -72,6 +89,8 @@ public sealed partial record CardTerminalSettings(
         var s = Normalized();
         if (s.Device.Length == 0)
             return s.Enabled ? "Choose the card terminal model." : null;
+        if (s.IsScreen)
+            return null; // nothing is plugged in: there is no model or connection to get wrong
         if (s.IsSimulator)
             return allowSimulator || !s.Enabled ? null : "The simulator is for testing only and is not allowed on this register.";
         if (!DevicePattern().IsMatch(s.Device))

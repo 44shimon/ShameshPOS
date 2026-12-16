@@ -82,10 +82,14 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     private readonly Discount? _saleDiscount;
     private readonly ICardTerminalService? _cardTerminal;
     private CancellationTokenSource? _cardCancel;
+    private readonly bool _cardOnScreen;
 
     /// <param name="cardTerminal">
     /// Given when card payments on this register go through the card terminal; null when cards are taken on a
     /// separate terminal and only recorded here.
+    /// </param>
+    /// <param name="cardOnScreen">
+    /// There is no terminal: the card is typed or swiped on Cardknox's payment screen, which opens over the POS.
     /// </param>
     public PaymentViewModel(
         IReadOnlyList<SaleLineInput> lines,
@@ -96,8 +100,10 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
         IDialogService dialogs,
         ILogger logger,
         Discount? saleDiscount = null,
-        ICardTerminalService? cardTerminal = null)
+        ICardTerminalService? cardTerminal = null,
+        bool cardOnScreen = false)
     {
+        _cardOnScreen = cardOnScreen && cardTerminal is not null;
         _lines = lines;
         _saleDiscount = saleDiscount;
         _cardTerminal = cardTerminal;
@@ -164,9 +170,11 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     /// <summary>The selected method charges the card on the card terminal, from here.</summary>
     public bool UsesCardTerminal => _cardTerminal is not null && SelectedMethod?.Method.Kind == PaymentKind.Card;
 
-    public string CardInstruction => UsesCardTerminal
-        ? "Press CHARGE, then the customer taps, inserts or swipes the card on the terminal. Enter less to pay the rest another way."
-        : "Process the amount on the card terminal, then press COMPLETE. Enter less to pay the rest another way.";
+    public string CardInstruction => !UsesCardTerminal
+        ? "Process the amount on the card terminal, then press COMPLETE. Enter less to pay the rest another way."
+        : _cardOnScreen
+            ? "Press CHARGE: Cardknox's payment screen opens. Type the card there, or swipe it on the swiper. Enter less to pay the rest another way."
+            : "Press CHARGE, then the customer taps, inserts or swipes the card on the terminal. Enter less to pay the rest another way.";
     public string AmountLabel => IsCash ? "CASH RECEIVED" : "AMOUNT (blank = all that is due)";
 
     public decimal? EnteredAmount =>
@@ -394,14 +402,15 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     {
         IsBusy = true;
         IsWaitingForCard = true;
-        BusyText = $"CARD  {amount:C}\nWaiting for the customer's card…";
+        BusyText = CardWaitText.For(amount, _cardOnScreen);
         ErrorMessage = null;
         _cardCancel = new CancellationTokenSource();
         try
         {
+            // Cardknox's screen shows its own progress; what to do with it stays on the POS behind it.
             var progress = new Progress<string>(text =>
             {
-                if (IsWaitingForCard) BusyText = $"CARD  {amount:C}\n{text}";
+                if (IsWaitingForCard && !_cardOnScreen) BusyText = $"CARD  {amount:C}\n{text}";
             });
             return await _cardTerminal!.ChargeAsync(amount, progress, _cardCancel.Token);
         }
@@ -431,7 +440,7 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
     {
         if (!IsWaitingForCard || _cardCancel is not { IsCancellationRequested: false } cancel) return;
         cancel.Cancel();
-        BusyText = "Cancelling on the card terminal…";
+        BusyText = CardWaitText.Cancelling(_cardOnScreen);
     }
 
     [RelayCommand]
@@ -509,6 +518,15 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
 
     public bool HandleKey(Key key, bool textInputFocused)
     {
+        // While a card is being charged or the sale is being written, only Esc does anything. A card swiped on
+        // a USB swiper is typed like a keyboard: if it ever lands here and not in Cardknox's screen, none of it
+        // may reach the amount box.
+        if (IsBusy)
+        {
+            if (key == Key.Escape) CancelCommand.Execute(null);
+            return true;
+        }
+
         switch (key)
         {
             case Key.Escape:

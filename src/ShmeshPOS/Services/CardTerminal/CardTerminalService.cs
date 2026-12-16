@@ -146,8 +146,14 @@ public static class CardLedger
 
 public interface ICardTerminalService
 {
-    /// <summary>Card payments on this register go through the card terminal.</summary>
+    /// <summary>Card payments on this register go through Cardknox: on the card terminal, or on Cardknox's payment screen.</summary>
     Task<bool> IsEnabledAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Card payments on this register are typed or swiped on Cardknox's own payment screen, which opens on this
+    /// computer for each charge: there is no card terminal.
+    /// </summary>
+    Task<bool> UsesPaymentScreenAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// This register only records card payments (terminal off, no key saved), so it cannot send money back to a
@@ -217,6 +223,9 @@ public class CardTerminalService(
 
     public async Task<bool> IsEnabledAsync(CancellationToken cancellationToken = default) =>
         (await settings.GetCardTerminalSettingsAsync(Terminal, cancellationToken)).Enabled;
+
+    public async Task<bool> UsesPaymentScreenAsync(CancellationToken cancellationToken = default) =>
+        await settings.GetCardTerminalSettingsAsync(Terminal, cancellationToken) is { Enabled: true, IsScreen: true };
 
     public async Task<bool> RefundsByHandAsync(CancellationToken cancellationToken = default) =>
         !keys.HasKey && !(await settings.GetCardTerminalSettingsAsync(Terminal, cancellationToken)).Enabled;
@@ -692,6 +701,9 @@ public class CardTerminalService(
     private static string NotApprovedMessage(CardBridgeResponse response, string consequence)
     {
         var reason = string.IsNullOrWhiteSpace(response.Error) ? "No reason was given." : response.Error.Trim();
+        // What Cardknox answers when the saved key is wrong or was withdrawn: not something a cashier can read.
+        if (reason.Contains("Key Not Found", StringComparison.OrdinalIgnoreCase))
+            reason += "\nCardknox does not accept the key saved on this register. An administrator enters it in Administration → Settings → Card terminal.";
         return response.IsDeclined ? $"Card declined: {reason}\n{consequence}" : $"{reason}\n{consequence}";
     }
 

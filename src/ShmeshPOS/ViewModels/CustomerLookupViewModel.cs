@@ -28,14 +28,18 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
     private readonly ICardTerminalService? _cardTerminal;
     private CancellationTokenSource? _searchCts;
     private CancellationTokenSource? _cardCancel;
+    private readonly bool _cardOnScreen;
 
     /// <param name="cardTerminal">Given when card payments on this register go through the card terminal.</param>
-    public CustomerLookupViewModel(ICustomerService customers, IPaymentService payments, ILogger logger, ICardTerminalService? cardTerminal = null)
+    /// <param name="cardOnScreen">There is no terminal: the card is typed or swiped on Cardknox's payment screen.</param>
+    public CustomerLookupViewModel(ICustomerService customers, IPaymentService payments, ILogger logger,
+        ICardTerminalService? cardTerminal = null, bool cardOnScreen = false)
     {
         _customers = customers;
         _payments = payments;
         _logger = logger;
         _cardTerminal = cardTerminal;
+        _cardOnScreen = cardOnScreen && cardTerminal is not null;
     }
 
     // ---- Search ----------------------------------------------------------------------------
@@ -236,11 +240,11 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
             {
                 // The card is charged first; the payment is recorded only once it is approved.
                 IsWaitingForCard = true;
-                BusyText = $"CARD  {amount:C}\nWaiting for the customer's card…";
+                BusyText = CardWaitText.For(amount, _cardOnScreen);
                 _cardCancel = new CancellationTokenSource();
                 var progress = new Progress<string>(text =>
                 {
-                    if (IsWaitingForCard) BusyText = $"CARD  {amount:C}\n{text}";
+                    if (IsWaitingForCard && !_cardOnScreen) BusyText = $"CARD  {amount:C}\n{text}";
                 });
                 charge = await _cardTerminal!.ChargeAsync(amount, progress, _cardCancel.Token);
                 IsWaitingForCard = false;
@@ -290,7 +294,7 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
     {
         if (!IsWaitingForCard || _cardCancel is not { IsCancellationRequested: false } cancel) return;
         cancel.Cancel();
-        BusyText = "Cancelling on the card terminal…";
+        BusyText = CardWaitText.Cancelling(_cardOnScreen);
     }
 
     [RelayCommand]
@@ -310,6 +314,14 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
 
     public bool HandleKey(Key key, bool textInputFocused)
     {
+        // While a card is being charged or the payment is being recorded, only Esc does anything: a card swiped
+        // on a USB swiper is typed like a keyboard and must never land in a box on this screen.
+        if (IsBusy)
+        {
+            if (key == Key.Escape) Back();
+            return true;
+        }
+
         switch (key)
         {
             case Key.Escape:

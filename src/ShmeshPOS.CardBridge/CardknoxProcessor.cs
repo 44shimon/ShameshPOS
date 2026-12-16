@@ -1,7 +1,9 @@
 using System;
 using System.Threading;
 #if CARDKNOX_SDK
+using System.Collections.Generic;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using CardknoxRequest = PaymentEngine.xTransaction.Request;
 using CardknoxResponse = PaymentEngine.xTransaction.Response;
@@ -13,7 +15,8 @@ namespace ShmeshPOS.CardBridge
     /// Runs one request through the Cardknox (Sola) Payment Engine SDK.
     ///
     /// sale        cc:sale on the card terminal (ProcessOutOfScope: the SDK and the terminal handle the card;
-    ///             no card number ever reaches the POS).
+    ///             no card number ever reaches the POS). With the device "PaymentScreen" there is no terminal:
+    ///             the SDK's own payment window opens and the card is typed or swiped there.
     /// refund      cc:refund of part of an earlier sale, by its reference number (gateway only, no terminal).
     /// voidrefund  cc:voidrefund of a whole earlier sale: a void if it has not settled yet, otherwise a refund.
     /// test        checks the key with Cardknox and shows a message on the terminal. Charges nothing.
@@ -109,18 +112,42 @@ namespace ShmeshPOS.CardBridge
                     request.xCommand = "cc:sale";
                     request.xAmount = r.Amount;
                     request.xInvoice = r.Invoice;
-                    ConfigureDevice(request, r);
-                    request.EnableDeviceInsertSwipeTap = true;
-                    // Cards are only ever read by the terminal, never typed on this computer.
-                    request.EnableKeyedEntry = false;
-                    request.EnableSilentMode = !r.ShowWindow;
-                    request.KeepTopMost = r.ShowWindow;
+                    if (r.IsScreen)
+                    {
+                        // No terminal: Cardknox's own payment window opens on this computer and the card is
+                        // typed there, or swiped on a USB (keyboard) swiper. That window sends the card to
+                        // Cardknox; the POS still never sees the number.
+                        request.EnableKeyedEntry = true;
+                        request.EnableDeviceInsertSwipeTap = false;
+                        request.EnableSilentMode = false;
+                        request.KeepTopMost = true;
+                        request.ShowCenterScreen = true;
+                        // The amount is the POS's: the cashier cannot change it in Cardknox's window, and the
+                        // window offers no menu (settings, search, other kinds of transaction).
+                        request.ShowEditAmount = false;
+                        request.ShowMenu = false;
+                        // The POS prints the receipt, and nothing is signed on this screen.
+                        request.Settings.Receipt_Customer_Disabled = true;
+                        request.Settings.Receipt_Merchant_Disabled = true;
+                        request.RequireSignatureKeyed = false;
+                        request.EnableStoreSignature = false;
+                        request.EnableDeviceSignature = false;
+                    }
+                    else
+                    {
+                        ConfigureDevice(request, r);
+                        request.EnableDeviceInsertSwipeTap = true;
+                        // With a terminal, cards are only ever read by the terminal, never typed on this computer.
+                        request.EnableKeyedEntry = false;
+                        request.EnableSilentMode = !r.ShowWindow;
+                        request.KeepTopMost = r.ShowWindow;
+                    }
                     request.ExitFormIfApproved = true;
                     request.ExitFormIfNotApproved = true;
                     request.ExitFormOnDeviceError = true;
                     if (r.TimeoutMs > 0)
                     {
-                        request.Settings.Device_Timeout = r.TimeoutMs;
+                        if (!r.IsScreen) request.Settings.Device_Timeout = r.TimeoutMs;
                         request.Form_Timeout = r.TimeoutMs;
                     }
                     Action<string, Color> listener = (text, _) => status(text);
@@ -128,7 +155,8 @@ namespace ShmeshPOS.CardBridge
                     request.Listener_DeviceStatus = listener;
                     if (_cancelRequested) return BridgeResult.Failed("Transaction cancelled", failedToConnect: true);
                     _sent = true;
-                    return Map(request.ProcessOutOfScope());
+                    using (r.IsScreen ? BringWindowsToFront() : null)
+                        return Map(request.ProcessOutOfScope());
 
                 case "refund":
                     if (r.Amount <= 0 || r.RefNum <= 0) return BridgeResult.Failed("A refund needs an amount and a reference number.", failedToConnect: true);
@@ -158,6 +186,13 @@ namespace ShmeshPOS.CardBridge
         {
             if (!request.ValidateKey())
                 return BridgeResult.Failed("Cardknox did not accept the key. Check that it was typed in full.");
+            if (r.IsScreen)
+                return new BridgeResult
+                {
+                    Result = "A",
+                    Status = "Approved",
+                    Error = "Cardknox accepted the key. Cards are typed or swiped on Cardknox's payment screen, which opens when you press CHARGE.",
+                };
 
             ConfigureDevice(request, r);
             bool shown;
@@ -178,6 +213,40 @@ namespace ShmeshPOS.CardBridge
             return shown
                 ? new BridgeResult { Result = "A", Status = "Approved", Error = "The key was accepted and the terminal showed the test message." }
                 : BridgeResult.Failed("The key was accepted, but the terminal did not answer. Check the model, the cable and the connection settings.");
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr window);
+
+        /// <summary>
+        /// Brings each window the SDK opens to the front once, with the keyboard in it. A USB swiper types the
+        /// card into whichever window has the keyboard, and that must be Cardknox's window, not the POS behind
+        /// it. Each window is brought forward only once, so the cashier can still click back to the POS.
+        /// </summary>
+        private static IDisposable BringWindowsToFront()
+        {
+            var seen = new HashSet<IntPtr>();
+            var ticks = 0;
+            var timer = new System.Windows.Forms.Timer { Interval = 150 };
+            timer.Tick += (sender, e) =>
+            {
+                try
+                {
+                    foreach (Form form in Application.OpenForms)
+                    {
+                        if (!form.Visible || !form.IsHandleCreated || !seen.Add(form.Handle)) continue;
+                        SetForegroundWindow(form.Handle);
+                        form.Activate();
+                    }
+                }
+                catch
+                {
+                    // A window that is opening or closing right now: looked at again on the next tick.
+                }
+                if (++ticks > 2000) timer.Stop(); // five minutes: longer than any payment window stays open
+            };
+            timer.Start();
+            return timer;
         }
 
         private static void ConfigureDevice(CardknoxRequest request, BridgeRequest r)

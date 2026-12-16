@@ -247,6 +247,41 @@ public class AdminScreenTests : PostgresTestBase
         await settingsVm.TestCardTerminalCommand.ExecuteAsync(null);
         Assert.StartsWith("Card terminal:", settingsVm.StatusMessage);
 
+        // Switching this register to Cardknox's payment screen: nothing about a terminal is asked for or kept.
+        Assert.Equal(SettingsAdminViewModel.EntryTerminal, settingsVm.CardEntry);
+        Assert.True(settingsVm.ShowCardTerminalFields);
+        Assert.Equal("Test Terminal", settingsVm.CardTestLabel);
+        settingsVm.CardEntry = SettingsAdminViewModel.EntryScreen;
+        Assert.True(settingsVm.IsDirty);
+        Assert.True(settingsVm.IsCardScreen);
+        Assert.False(settingsVm.ShowCardTerminalFields);
+        Assert.False(settingsVm.ShowCardNetwork);
+        Assert.Equal("Test Key", settingsVm.CardTestLabel);
+        await settingsVm.SaveCommand.ExecuteAsync(null);
+        Assert.Null(settingsVm.ErrorMessage);
+        Assert.Equal(new CardTerminalSettings(true, CardTerminalSettings.ScreenDevice), await settings.GetCardTerminalSettingsAsync("TEST-1"));
+        Assert.True(await cards.UsesPaymentScreenAsync());
+        await settingsVm.TestCardTerminalCommand.ExecuteAsync(null);
+        Assert.True(cardBridge.Calls[^1] is { Op: "test", Terminal.IsScreen: true });
+        Assert.StartsWith("Card terminal:", settingsVm.StatusMessage);
+
+        // As the screen looks with that choice saved (rendered below), from a fresh load.
+        var screenSettingsVm = new SettingsAdminViewModel(settings, new NoPrinter(), backups, dialogs, files, updates, app, options,
+            NullLogger<SettingsAdminViewModel>.Instance, cards, cardKeys, cardOptions);
+        await screenSettingsVm.InitializeAsync();
+        Assert.Equal((true, SettingsAdminViewModel.EntryScreen, ""), (screenSettingsVm.CardEnabled, screenSettingsVm.CardEntry, screenSettingsVm.CardDevice));
+        Assert.DoesNotContain(CardTerminalSettings.ScreenDevice, screenSettingsVm.CardDevices); // it is not a terminal model
+        Assert.False(screenSettingsVm.IsDirty);
+
+        // ... and back to the terminal, which the rest of this test uses.
+        settingsVm.CardEntry = SettingsAdminViewModel.EntryTerminal;
+        Assert.Equal("Verifone_P400.4", settingsVm.CardDevice);
+        await settingsVm.SaveCommand.ExecuteAsync(null);
+        Assert.Null(settingsVm.ErrorMessage);
+        Assert.Equal(new CardTerminalSettings(true, "Verifone_P400.4", CardConnection.Network, IpAddress: "192.168.1.50"),
+            await settings.GetCardTerminalSettingsAsync("TEST-1"));
+        Assert.False(await cards.UsesPaymentScreenAsync());
+
         // ---- The cashier's screens that use the card terminal ----
         var paymentService = new PaymentService(DbFactory);
         var methods = await paymentService.GetPaymentMethodsAsync();
@@ -262,6 +297,17 @@ public class AdminScreenTests : PostgresTestBase
         paymentVm.AmountText = "1.00";
         await paymentVm.CompleteCommand.ExecuteAsync(null);
         Assert.Single(paymentVm.Parts);
+
+        // The same screen on a register that uses Cardknox's payment screen: before CHARGE, and while that screen is open.
+        var paymentOnScreenVm = new PaymentViewModel([soldLine], soldTotal, methods, null, new FakeSales(), dialogs, NullLogger.Instance, null,
+            new FakeCardTerminal(), cardOnScreen: true);
+        paymentOnScreenVm.SelectMethodCommand.Execute(paymentOnScreenVm.Methods.Single(m => m.Method.Id == cardMethod.Id));
+        var neverAnswers = new TaskCompletionSource<CardCharge>();
+        var paymentWaitingVm = new PaymentViewModel([soldLine], soldTotal, methods, null, new FakeSales(), dialogs, NullLogger.Instance, null,
+            new FakeCardTerminal { OnCharge = (_, _) => neverAnswers.Task }, cardOnScreen: true);
+        paymentWaitingVm.SelectMethodCommand.Execute(paymentWaitingVm.Methods.Single(m => m.Method.Id == cardMethod.Id));
+        _ = paymentWaitingVm.CompleteCommand.ExecuteAsync(null);
+        Assert.True(paymentWaitingVm.IsWaitingForCard);
 
         var lookupVm = new CustomerLookupViewModel(customerService, paymentService, NullLogger.Instance, new FakeCardTerminal());
         await lookupVm.InitializeAsync();
@@ -309,7 +355,10 @@ public class AdminScreenTests : PostgresTestBase
             ("customers", () => new CustomersAdminView { DataContext = customers }),
             ("customers-bulk", () => new BulkEditView { DataContext = freshCustomerBulk }),
             ("settings", () => new SettingsAdminView { DataContext = settingsVm }),
+            ("settings-card-screen", () => new SettingsAdminView { DataContext = screenSettingsVm }),
             ("payment-card", () => new Views.PaymentView { DataContext = paymentVm }),
+            ("payment-card-screen", () => new Views.PaymentView { DataContext = paymentOnScreenVm }),
+            ("payment-card-screen-waiting", () => new Views.PaymentView { DataContext = paymentWaitingVm }),
             ("account-payment-card", () => new Views.CustomerLookupView { DataContext = lookupVm }),
             ("returns-card", () => new Views.ReturnsView { DataContext = returnsVm }));
         Assert.True(bindingErrors.Count == 0, string.Join("\n", bindingErrors));
@@ -357,6 +406,8 @@ public class AdminScreenTests : PostgresTestBase
         var errors = new List<string>();
         Exception? failure = null;
         var screenshots = Environment.GetEnvironmentVariable("SHMESHPOS_SCREENSHOTS");
+        // A taller picture shows the lower part of a long screen (the settings page scrolls on a real register).
+        var height = int.TryParse(Environment.GetEnvironmentVariable("SHMESHPOS_SCREENSHOT_HEIGHT"), out var tall) && tall is >= 768 and <= 6000 ? tall : 768;
         var thread = new Thread(() =>
         {
             try
@@ -386,10 +437,10 @@ public class AdminScreenTests : PostgresTestBase
                         Padding = new Thickness(20),
                         Child = view,
                         Width = 1366,
-                        Height = 768,
+                        Height = height,
                     };
-                    host.Measure(new Size(1366, 768));
-                    host.Arrange(new Rect(0, 0, 1366, 768));
+                    host.Measure(new Size(1366, height));
+                    host.Arrange(new Rect(0, 0, 1366, height));
                     host.UpdateLayout();
                     // Let bindings that wait for the dispatcher (and the layout they cause) finish.
                     Pump();
@@ -397,7 +448,7 @@ public class AdminScreenTests : PostgresTestBase
 
                     if (string.IsNullOrWhiteSpace(screenshots)) continue;
                     Directory.CreateDirectory(screenshots);
-                    var bitmap = new RenderTargetBitmap(1366, 768, 96, 96, PixelFormats.Pbgra32);
+                    var bitmap = new RenderTargetBitmap(1366, height, 96, 96, PixelFormats.Pbgra32);
                     bitmap.Render(host);
                     var encoder = new PngBitmapEncoder();
                     encoder.Frames.Add(BitmapFrame.Create(bitmap));

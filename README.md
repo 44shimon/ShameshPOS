@@ -147,22 +147,36 @@ Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs
 
 ## Card terminal (Cardknox)
 
-With the card terminal turned on, choosing a card on the payment screen charges the card on the terminal through
-Cardknox (Sola), and the sale is saved only when the charge is approved. With it off (the default), cards are
-taken on a separate terminal and only recorded in the POS, as before.
+With card payments turned on, choosing a card on the payment screen charges the card through Cardknox (Sola),
+and the sale is saved only when the charge is approved. With them off (the default), cards are taken on a
+separate terminal and only recorded in the POS, as before.
 
-> **Not yet tried on a real terminal.** This was built against the Cardknox SDK and tested with the built-in
-> simulator. Before taking real payments, test with a Cardknox **sandbox key** and the real terminal: a sale, a
-> decline, Cancel while waiting for the card, a part payment, a void (cancel after charging), a partial return
-> and a full return, and check each one in the Cardknox portal.
+Each register reads the card in one of two ways (**How the card is read** in Settings):
+
+- **On a card terminal:** the customer taps, inserts or swipes on the terminal.
+- **On Cardknox's payment screen** (since 0.4.1): no terminal. Pressing CHARGE opens Cardknox's own payment
+  window on the register, with the amount filled in, and the card is typed there or swiped on a USB swiper
+  (the kind that types like a keyboard). That window sends the card straight to Cardknox; the POS never sees
+  or stores the number this way either. A tapped or inserted card needs a terminal.
+
+> **Not yet tried with a real key.** This was built against the Cardknox SDK and tested with the built-in
+> simulator. Cardknox checks the key before it shows its payment screen, so that screen could not be opened
+> during development either: with a made-up key Cardknox answers "Specified Key Not Found" and nothing opens
+> (that much was run for real, and so was the key test). Before taking real payments, test with a Cardknox
+> **sandbox key**: a sale, a decline, a cancel (Esc at a terminal; closing Cardknox's screen), a part payment,
+> a void (cancel after charging), a partial return and a full return, and check each one in the Cardknox
+> portal. With the payment screen, also try a swipe on the USB swiper and leaving the screen open untouched
+> for five minutes.
 
 **Setting up a register** (Administration → Settings → *Card terminal*; each register has its own settings):
 
-1. Install the terminal's Windows driver (for a Verifone terminal on USB, the Verifone driver from Cardknox) and
-   plug the terminal in. .NET Framework 4.8 is needed; Windows 10 (1903 and later) and Windows 11 include it.
-2. Choose the **terminal model** (the list holds the common ones; any name the Cardknox SDK knows can be typed,
-   e.g. `Verifone_P400.4`) and the **connection**: USB found automatically, a COM port (as shown in Windows
-   Device Manager), or the terminal's IP address on the store network.
+1. For a terminal: install its Windows driver (for a Verifone terminal on USB, the Verifone driver from
+   Cardknox) and plug the terminal in. For Cardknox's payment screen nothing is installed; a USB swiper needs
+   no driver. .NET Framework 4.8 is needed; Windows 10 (1903 and later) and Windows 11 include it.
+2. Choose **how the card is read**. For a terminal, choose the **terminal model** (the list holds the common
+   ones; any name the Cardknox SDK knows can be typed, e.g. `Verifone_P400.4`) and the **connection**: USB
+   found automatically, a COM port (as shown in Windows Device Manager), or the terminal's IP address on the
+   store network. Cardknox's payment screen has nothing more to set.
 3. Paste the **Cardknox key** (xKey) and press Save. It is encrypted with Windows data protection for the
    Windows account that runs the POS and kept in that account's own profile
    (`%LocalAppData%\ShmeshPOS\card\card-terminal.key`), so another Windows account on the same computer can
@@ -171,7 +185,8 @@ taken on a separate terminal and only recorded in the POS, as before.
    the POS is also run under a second Windows account on that computer, once more for that account. A sandbox
    key charges nothing; the live key charges real cards.
 4. Press **Test Terminal**: it checks the key with Cardknox and shows a message on the terminal, using what is
-   on the screen. It charges nothing. Then tick **Take card payments on the card terminal** and Save.
+   on the screen. It charges nothing. (With Cardknox's payment screen the button reads **Test Key** and only
+   checks the key.) Then tick **Take card payments through Cardknox on this register** and Save.
 
 **At the register:**
 
@@ -179,6 +194,13 @@ taken on a separate terminal and only recorded in the POS, as before.
   the screen shows what the terminal reports, and **Esc** (or the button) cancels the wait. Approved: the sale is
   saved and the receipt shows the card type, last four digits, how the card was read, the approval code and the
   reference number. Declined or cancelled: nothing is saved and the reason is shown.
+- **Paying on Cardknox's payment screen:** CHARGE opens Cardknox's window on top of the POS, with the keyboard
+  in it. Type the card, or swipe it. The amount cannot be changed there and the window has no menu. It closes
+  by itself when the card is approved or declined; closing it without paying charges nothing. The POS asks
+  the window to close by itself after four minutes; one that is still open after five is stopped by the POS,
+  and because nobody can then say what it did, that charge is listed for an administrator as "may have been
+  charged". While the window is open the POS ignores every key except Esc, so a swipe that lands in the POS
+  and not in Cardknox's window is thrown away and never shown or kept.
 - **Part payments** work as before: enter less than is due to charge that amount, then pay the rest another
   way. A card part is charged at once, so removing it (✕) or cancelling the payment **takes the money back**
   first (a void while the day's batch is open, otherwise a refund). A sale can have at most 10 parts, and the
@@ -506,4 +528,5 @@ All five phases are built: foundation, selling, payment, administration, and rep
 deployment, plus customer accounts, spreadsheet import and the 10-item main screen.
 Phase 6 added hold/retrieve, returns and refunds, and the cash drawer. Phase 7 added shifts with opening
 float and closing cash count, discounts, split payments, and stock tracking.
-Version 0.4.0 added the Cardknox card terminal.
+Version 0.4.0 added the Cardknox card terminal. Version 0.4.1 added Cardknox's payment screen for registers
+without a terminal (typed cards and USB swipers).
