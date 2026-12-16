@@ -163,10 +163,13 @@ taken on a separate terminal and only recorded in the POS, as before.
 2. Choose the **terminal model** (the list holds the common ones; any name the Cardknox SDK knows can be typed,
    e.g. `Verifone_P400.4`) and the **connection**: USB found automatically, a COM port (as shown in Windows
    Device Manager), or the terminal's IP address on the store network.
-3. Paste the **Cardknox key** (xKey) and press Save. It is encrypted for this computer with Windows data
-   protection and kept in `%ProgramData%\ShmeshPOS\card\card-terminal.key`: never in the database, in backups
-   or in the log, and it is not shown again (only its last four characters). Each register needs it entered
-   once. A sandbox key charges nothing; the live key charges real cards.
+3. Paste the **Cardknox key** (xKey) and press Save. It is encrypted with Windows data protection for the
+   Windows account that runs the POS and kept in that account's own profile
+   (`%LocalAppData%\ShmeshPOS\card\card-terminal.key`), so another Windows account on the same computer can
+   neither read it nor put a different key in its place. It is never in the database, in backups or in the
+   log, and it is not shown again (only its last four characters). Each register needs it entered once; if
+   the POS is also run under a second Windows account on that computer, once more for that account. A sandbox
+   key charges nothing; the live key charges real cards.
 4. Press **Test Terminal**: it checks the key with Cardknox and shows a message on the terminal, using what is
    on the screen. It charges nothing. Then tick **Take card payments on the card terminal** and Save.
 
@@ -178,13 +181,17 @@ taken on a separate terminal and only recorded in the POS, as before.
   reference number. Declined or cancelled: nothing is saved and the reason is shown.
 - **Part payments** work as before: enter less than is due to charge that amount, then pay the rest another
   way. A card part is charged at once, so removing it (✕) or cancelling the payment **takes the money back**
-  first (a void while the day's batch is open, otherwise a refund).
+  first (a void while the day's batch is open, otherwise a refund). A sale can have at most 10 parts, and the
+  screen refuses an eleventh before anything is charged. Cancelling also names any part that was taken on
+  another device (a gift card, a second card machine): that one has to be reversed by hand.
 - **Account payments (F4)** by card are charged the same way; if the payment cannot then be recorded, the
   charge is taken back automatically.
 - **Returns:** when the sale's card was charged through the POS, choosing the card method sends the money
   **back to that card**; the card itself is not needed. Returning the whole sale voids the charge if it has not
   settled; anything else is a refund of the amount. More than what is left on that card is refused. A card that
-  was taken on a separate terminal is still refunded there by hand.
+  was taken on a separate terminal is still refunded there by hand, and so is any card on a register that only
+  records cards (terminal off, no key saved): the Returns screen says which it is. A register that has the key
+  refunds through the POS even with its terminal off.
 
 **What is kept and what needs checking.** Every attempt is written to the `card_transactions` table before it
 is sent and updated with the answer (approved, declined, failed), with the cashier, register, amount, card type,
@@ -192,11 +199,23 @@ last four digits, approval code and Cardknox reference number. The POS never sto
 all it receives from Cardknox is the masked one (for example `4xxxxxxxxxxx1111`).
 
 Two things can leave a charge without a sale: the sale could not be saved after the card was approved and the
-cashier left the payment screen, or no answer came back from the terminal at all (power cut, crash, timeout),
-so nobody knows whether the card was charged. Both are listed under **Card payments to check** in Settings, and
-an administrator is told at login. **Take Back** gives an approved charge back to the card; an attempt with no
-answer has to be looked up in the Cardknox portal (by amount and time) and then **Mark as Checked**.
-A cashier who sees "the card MAY have been charged" must not charge the card again before that is checked.
+cashier left the payment screen, or no answer came back from the terminal at all (power cut, crash, timeout,
+a connection lost after the request went out), so nobody knows whether the card was charged. Both are listed
+under **Card payments to check** in Settings, and an administrator is told at login. **Take Back** gives an
+approved charge back to the card; a charge with no answer has to be looked up in the Cardknox portal (by
+amount and time) and then **Mark as Checked**. A cashier who sees "the card MAY have been charged" must not
+charge the card again before that is checked.
+
+The same can happen to money going **back** to a card: a take-back or a return's refund that got no answer.
+Until an administrator has settled it, the POS sends nothing more to that card and does not let that charge
+pay for a sale (the payment screen takes the part off and says so). The line shows the reference number to look
+up in the Cardknox portal and two buttons: **The Money Went Back** (the POS counts it as refunded) or **It Did
+Not Go Back** (the charge can be taken back, or the refund sent, again).
+
+If a return cannot be saved after the money went back to the card, the cashier is told to press REFUND again:
+the POS finds the refund that already went through and saves the return with it, so the card is never
+refunded twice for the same return. (Marking that line as checked instead tells the POS the return was
+recorded some other way.)
 
 **The Cardknox SDK files.** The helper is built against `PaymentEngine.dll`, `xCore.dll`, `xCore.Forms.dll`,
 `IDTechSDK.dll`, `IDTechSDK_RemoteClientModel.dll`, `Newtonsoft.Json.dll` and `NLog.dll` from Cardknox's
@@ -209,8 +228,8 @@ must never be put in source control: it holds the merchant's key.
 
 **Trying it without a terminal:** set `"Card": { "AllowSimulator": true }` in the register's settings file,
 choose the model **Simulator** and turn the terminal on. Amounts ending in `.01` are declined, `.02` fail,
-`.03` wait 20 seconds (to try Cancel) and `.04` give no answer (to try the "may have been charged" path).
-Receipts say `TEST - NO CARD WAS CHARGED`.
+`.03` wait 20 seconds (to try Cancel), and `.04` and `.05` give no answer (to try the "may have been charged"
+path; `.05` does the same for a refund or take-back of that amount). Receipts say `TEST - NO CARD WAS CHARGED`.
 
 ## Reports (F3 → 7, administrators)
 
@@ -454,9 +473,14 @@ trailing Enter adds the matching product.
 - **Shift close** saves the expected cash at the moment of closing, so a reprinted shift report never changes.
 - **Card charges** cannot be part of the sale's database transaction (the money moves at the gateway), so each
   attempt is its own row, committed before and after the terminal is used, and the sale's payment row points
-  at it (unique: one charge pays for one thing). The charge row is locked while it is attached. Any answer from
-  the gateway is final (approved, or not charged); only no answer at all is "unknown". The helper gets the key
-  and the request on its standard input, never on a command line.
+  at it (unique: one charge pays for one thing). The charge row is locked while it is attached, and a take-back
+  or refund locks the same row to put its own attempt on record before anything is sent; a charge with an
+  attempt that is still on its way, or that got no answer, cannot be attached or taken back again. So a charge
+  is never used for a sale while it is being voided, and never refunded twice at once. Any answer from the
+  gateway is final (approved, or not charged); no answer at all is "unknown", and so is an error raised by the
+  SDK after the request went out. A return sends its card refund while only the sale row is locked: the product
+  rows are locked afterwards, so other registers keep selling during the wait for the gateway. The helper gets
+  the key and the request on its standard input, never on a command line.
 
 ## Database migrations
 

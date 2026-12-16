@@ -8,7 +8,8 @@ namespace ShmeshPOS.CardBridge
     /// Pretend terminal for trying the POS without hardware or a Cardknox account. Nothing is charged.
     /// The POS only allows it when Card:AllowSimulator is turned on in its settings file.
     /// Amounts ending in .01 are declined, .02 fail with an error, .03 wait 20 seconds (to try Cancel),
-    /// .04 make this program exit without an answer (to try the "unknown outcome" path).
+    /// .04 make this program exit without an answer and .05 answer "sent, but no answer came back" (both to
+    /// try the "unknown outcome" path; .05 also does so for a refund or take-back of that amount).
     /// </summary>
     internal sealed class Simulator : IProcessor
     {
@@ -25,14 +26,14 @@ namespace ShmeshPOS.CardBridge
                 case "refund":
                 case "voidrefund":
                     Thread.Sleep(300);
-                    return Approved(request, "Refund");
+                    return Cents(request) == 5 ? LostAnswer() : Approved(request, "Refund");
                 case "sale":
                     break;
                 default:
                     return BridgeResult.Failed("Unknown request: " + request.Op, failedToConnect: true);
             }
 
-            var cents = (int)(decimal.Remainder(Math.Abs(request.Amount), 1m) * 100m);
+            var cents = Cents(request);
             status("SIMULATOR: present card");
             if (_cancelled.Wait(cents == 3 ? 20000 : 1200))
                 return new BridgeResult { Result = "E", Status = "Error", Error = "Transaction cancelled", ErrorCode = "CANCEL" };
@@ -46,11 +47,17 @@ namespace ShmeshPOS.CardBridge
                 case 4:
                     Environment.Exit(3);
                     break;
+                case 5:
+                    return LostAnswer();
             }
 
             status("SIMULATOR: approved");
             return Approved(request, "Sale");
         }
+
+        private static int Cents(BridgeRequest request) => (int)(decimal.Remainder(Math.Abs(request.Amount), 1m) * 100m);
+
+        private static BridgeResult LostAnswer() => BridgeResult.Unknown("The connection was lost after the request was sent (simulated).");
 
         private static BridgeResult Approved(BridgeRequest request, string what) => new BridgeResult
         {

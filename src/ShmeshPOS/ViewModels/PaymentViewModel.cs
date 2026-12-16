@@ -26,17 +26,30 @@ public sealed record PartPayment(PaymentMethod Method, decimal Amount, CardCharg
     public string Name => Card is { } card ? $"{Method.Name} ({card.CardLabel})" : Method.Name;
 }
 
+/// <summary>What to tell the cashier when a card charge was not, or may not have been, taken back.</summary>
+/// <param name="Unknown">
+/// No answer came back, so the money may or may not have gone back. Such a charge can no longer pay for
+/// anything (the POS refuses it), and an administrator has to settle it.
+/// </param>
+public sealed record CardReversalFailure(string Message, bool Unknown);
+
 /// <summary>Taking back a card charge that ended up paying for nothing, with a message for the cashier when that fails.</summary>
 public static class CardReversal
 {
     /// <summary>Returns null when the charge was taken back, otherwise what to tell the cashier.</summary>
-    public static async Task<string?> TryAsync(ICardTerminalService cards, CardCharge charge, ILogger logger)
+    public static async Task<CardReversalFailure?> TryAsync(ICardTerminalService cards, CardCharge charge, ILogger logger)
     {
         string reason;
+        var unknown = false;
         try
         {
             await cards.ReverseAsync(charge.CardTransactionId);
             return null;
+        }
+        catch (CardOutcomeUnknownException ex)
+        {
+            reason = ex.Message;
+            unknown = true;
         }
         catch (PosException ex)
         {
@@ -47,9 +60,11 @@ public static class CardReversal
             logger.LogError(ex, "Taking back card transaction {Id} failed unexpectedly", charge.CardTransactionId);
             reason = "Something went wrong.";
         }
-        logger.LogError("Card transaction {Id} ({Amount} on {Card}, ref {RefNum}) was NOT taken back: {Reason}",
-            charge.CardTransactionId, charge.Amount, charge.CardLabel, charge.RefNum, reason);
-        return $"{charge.Amount:C} on {charge.CardLabel} (reference {charge.RefNum}) was NOT taken back:\n{reason}";
+        logger.LogError("Card transaction {Id} ({Amount} on {Card}, ref {RefNum}) was {Outcome}: {Reason}",
+            charge.CardTransactionId, charge.Amount, charge.CardLabel, charge.RefNum, unknown ? "MAYBE taken back (no answer)" : "NOT taken back", reason);
+        return new CardReversalFailure(unknown
+            ? $"It is not known whether {charge.Amount:C} on {charge.CardLabel} (reference {charge.RefNum}) was taken back:\n{reason}"
+            : $"{charge.Amount:C} on {charge.CardLabel} (reference {charge.RefNum}) was NOT taken back:\n{reason}", unknown);
     }
 }
 
@@ -182,6 +197,12 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
         get
         {
             if (SelectedMethod is null) return null;
+            // Checked here, before anything is taken: a card part is charged the moment it is added, and a sale
+            // with too many parts could never be saved afterwards.
+            if (Remaining > 0 && Parts.Count >= SaleService.MaxPayments)
+                return $"A sale can be paid in at most {SaleService.MaxPayments} parts. Remove one to pay another way.";
+            if (Remaining > 0 && Parts.Count == SaleService.MaxPayments - 1 && AmountApplied is { } last && last > 0 && last < Remaining)
+                return $"This is the last of the {SaleService.MaxPayments} parts a sale can have: it must pay the whole {Remaining:C} still due.";
             if (!IsCash && EnteredAmount is { } amount && amount > Remaining)
                 return $"That's more than the {Remaining:C} still due.";
             if (IsAccount && Parts.Any(p => p.Method.Kind == PaymentKind.Account))
@@ -263,12 +284,16 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
             BusyText = "Taking back the card payment…";
             try
             {
-                if (await CardReversal.TryAsync(_cardTerminal!, charge, _logger) is { } failure)
-                    ErrorMessage = $"{failure}\nThe payment is kept.";
+                var failure = await CardReversal.TryAsync(_cardTerminal!, charge, _logger);
+                if (failure is { Unknown: false })
+                {
+                    ErrorMessage = $"{failure.Message}\nThe payment is kept.";
+                }
                 else
                 {
+                    // Taken back, or nobody knows: either way this charge can no longer pay for the sale.
                     Parts.Remove(part);
-                    ErrorMessage = null;
+                    ErrorMessage = failure is null ? null : $"{failure.Message}\n{CardGoneNote}";
                 }
             }
             finally
@@ -356,6 +381,9 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
         }
     }
 
+    /// <summary>Added when a take-back got no answer: the charge is off the sale whatever happened to the money.</summary>
+    private const string CardGoneNote = "That card payment can no longer pay for this sale. Take the payment another way.";
+
     /// <summary>Added to a failed save when a card has already been charged, so the cashier knows it is not lost.</summary>
     private string CardKeptNote => Parts.Any(p => p.Card is not null)
         ? "\nThe card payment is kept: press COMPLETE to try again, or Cancel to take it back."
@@ -419,23 +447,33 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
         if (IsBusy) return;
 
         var charged = Parts.Where(p => p.Card is not null).ToList();
+        // Taken on a separate device (another card machine, a gift card …): only the cashier can reverse those.
+        var byHand = Parts.Where(p => p.Card is null && p.Method.Kind is PaymentKind.Card or PaymentKind.Other).ToList();
         if (charged.Count > 0)
         {
-            if (!await _dialogs.ConfirmAsync("Cancel Payment",
-                    $"{charged.Sum(p => p.Amount):C} was already charged to the card.\nCancelling takes it back.", "Cancel and Take Back", "Keep Paying"))
+            var question = $"{charged.Sum(p => p.Amount):C} was already charged to the card.\nCancelling takes it back.";
+            if (byHand.Count > 0)
+                question += $"\n\n{string.Join(", ", byHand.Select(p => $"{p.Name} {p.Amount:C}"))} was taken separately and is NOT taken back from here: reverse it by hand.";
+            if (!await _dialogs.ConfirmAsync("Cancel Payment", question, "Cancel and Take Back", "Keep Paying"))
                 return;
 
             IsBusy = true;
             BusyText = "Taking back the card payment…";
-            var failures = new List<string>();
+            var kept = new List<string>();
+            var unknown = new List<string>();
             try
             {
                 foreach (var part in charged)
                 {
-                    if (await CardReversal.TryAsync(_cardTerminal!, part.Card!, _logger) is { } failure)
-                        failures.Add(failure);
-                    else
-                        Parts.Remove(part);
+                    var failure = await CardReversal.TryAsync(_cardTerminal!, part.Card!, _logger);
+                    if (failure is { Unknown: false })
+                    {
+                        kept.Add(failure.Message);
+                        continue;
+                    }
+                    // Taken back, or nobody knows: either way this charge can no longer pay for the sale.
+                    Parts.Remove(part);
+                    if (failure is not null) unknown.Add(failure.Message);
                 }
             }
             finally
@@ -443,14 +481,25 @@ public partial class PaymentViewModel : ObservableObject, IKeyboardHandler
                 IsBusy = false;
             }
 
-            // Leaving anyway is allowed (the terminal may be unreachable); the charge then shows up for a manager.
-            if (failures.Count > 0 && !await _dialogs.ConfirmAsync("Card Payment NOT Taken Back",
-                    string.Join("\n\n", failures) +
-                    "\n\nStay to try again or to complete the sale. If you leave, a manager must take it back in Administration → Settings → Card terminal.",
-                    "Leave Anyway", "Stay"))
-                return;
+            if (kept.Count > 0)
+            {
+                // Leaving anyway is allowed (the terminal may be unreachable); the charge then shows up for a manager.
+                if (!await _dialogs.ConfirmAsync("Card Payment NOT Taken Back",
+                        string.Join("\n\n", kept.Concat(unknown)) +
+                        "\n\nStay to try again or to complete the sale. If you leave, a manager must take it back in Administration → Settings → Card terminal.",
+                        "Leave Anyway", "Stay"))
+                {
+                    if (unknown.Count > 0) ErrorMessage = $"{string.Join("\n\n", unknown)}\n{CardGoneNote}";
+                    return;
+                }
+            }
+            else if (unknown.Count > 0)
+            {
+                await _dialogs.ShowMessageAsync("Card Payment May Not Be Taken Back",
+                    string.Join("\n\n", unknown) + "\n\nThe payment is cancelled. Tell a manager now.");
+            }
         }
-        else if (Parts.Any(p => p.Method.Kind is PaymentKind.Card or PaymentKind.Other) && !await _dialogs.ConfirmAsync("Cancel Payment",
+        else if (byHand.Count > 0 && !await _dialogs.ConfirmAsync("Cancel Payment",
                      "Part of this sale was already paid by card.\nReverse it on the card terminal, then cancel.", "Cancel Payment", "Keep Paying"))
         {
             return;

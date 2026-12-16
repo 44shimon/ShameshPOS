@@ -2,6 +2,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ShmeshPOS.Infrastructure;
+using ShmeshPOS.Models;
 using ShmeshPOS.Services;
 
 namespace ShmeshPOS.ViewModels.Admin;
@@ -92,9 +93,9 @@ public partial class SettingsAdminViewModel
     private void RefreshCardKeyStatus()
     {
         HasCardKey = _cardKeys!.HasKey;
-        CardKeyStatus = !HasCardKey ? "No key is saved on this computer."
-            : _cardKeys.Hint is { } hint ? $"A key ending in …{hint} is saved on this computer."
-            : "The saved key cannot be read on this computer (it may have been copied from another one). Enter it again.";
+        CardKeyStatus = !HasCardKey ? "No key is saved for this Windows account."
+            : _cardKeys.Hint is { } hint ? $"A key ending in …{hint} is saved for this Windows account."
+            : "The saved key cannot be read (it may have been copied from another computer or Windows account). Enter it again.";
     }
 
     private async Task RefreshCardAttentionAsync()
@@ -162,14 +163,14 @@ public partial class SettingsAdminViewModel
             return;
         }
         if (!await _dialogs.ConfirmAsync("Remove the Cardknox Key",
-                "Remove the saved key from this computer?\nCard payments taken through this register can then no longer be refunded from here until a key is entered again.",
+                "Remove the key saved for this Windows account?\nCard payments taken through this register can then no longer be refunded from here until a key is entered again.",
                 "Remove Key", "Keep"))
             return;
         try
         {
             _cardKeys!.Clear();
             _logger.LogInformation("The Cardknox key was removed from register {Terminal}", TerminalName);
-            StatusMessage = "The key was removed from this computer.";
+            StatusMessage = "The key was removed.";
         }
         catch (PosException ex)
         {
@@ -244,12 +245,16 @@ public partial class SettingsAdminViewModel
     [RelayCommand]
     private async Task MarkCardCheckedAsync(CardAttentionItem? item)
     {
-        if (!HasCardTerminal || item is null) return;
+        // One that has to be settled (went back / did not), or is waiting for that, is never just dismissed.
+        if (!HasCardTerminal || item is null or { CanDismiss: false }) return;
         ErrorMessage = null;
         StatusMessage = null;
+        var unsavedRefund = item is { Kind: CardTransactionKind.Refund, Status: CardTransactionStatus.Approved };
         if (!await _dialogs.ConfirmAsync("Mark as Checked",
                 $"{item.Problem}\n\n{item.Amount:C} · {item.CardLabel} · reference {item.RefNum ?? "none"}\n\n" +
-                "Mark this as checked? It leaves this list; nothing is charged or refunded.",
+                (unsavedRefund
+                    ? "Mark this as checked only if the return was recorded some other way: the POS then no longer uses this refund for a return."
+                    : "Mark this as checked? It leaves this list; nothing is charged or refunded."),
                 "Mark as Checked", "Cancel"))
             return;
         try
@@ -263,6 +268,53 @@ public partial class SettingsAdminViewModel
         catch (Exception ex)
         {
             _logger.LogError(ex, "Marking card transaction {Id} as checked failed", item.Id);
+            ErrorMessage = "Unable to save. Please try again.";
+        }
+        await RefreshCardAttentionAsync();
+    }
+
+    /// <summary>A refund or take-back that got no answer did go through, as the Cardknox portal shows.</summary>
+    [RelayCommand]
+    private Task CardWentBackAsync(CardAttentionItem? item) => SettleCardAsync(item, wentThrough: true);
+
+    /// <summary>A refund or take-back that got no answer did not go through, as the Cardknox portal shows.</summary>
+    [RelayCommand]
+    private Task CardDidNotGoBackAsync(CardAttentionItem? item) => SettleCardAsync(item, wentThrough: false);
+
+    /// <summary>
+    /// Records what Cardknox shows for a refund or take-back that got no answer. Until this is done the POS sends
+    /// nothing more to that card; afterwards it counts the money as back with the customer, or lets it be sent again.
+    /// </summary>
+    private async Task SettleCardAsync(CardAttentionItem? item, bool wentThrough)
+    {
+        if (!HasCardTerminal || item is not { CanSettle: true } || IsTestingCard) return;
+        ErrorMessage = null;
+        StatusMessage = null;
+        var refund = item.Kind == CardTransactionKind.Refund;
+        var then = (wentThrough, refund) switch
+        {
+            (true, true) => "The POS then counts this money as refunded. Do the return again (Returns, by card, the same items) to save it: nothing more is sent to the card.",
+            (true, false) => "The POS then counts this card payment as taken back.",
+            (false, true) => "The POS then lets the refund be sent again.",
+            (false, false) => "The POS then shows the card payment as still charged, so it can be taken back again.",
+        };
+        if (!await _dialogs.ConfirmAsync(wentThrough ? "The Money Went Back" : "The Money Did NOT Go Back",
+                $"{item.Amount:C} · {item.CardLabel} · reference {item.RefNum ?? "none"} · {item.Time:ddd d MMM, h:mm tt}\n\n" +
+                $"Answer only after looking this up in the Cardknox portal.\n{then}",
+                wentThrough ? "Yes, It Went Back" : "Yes, It Did Not", "Cancel"))
+            return;
+        try
+        {
+            await _cards!.SettleAsync(item.Id, wentThrough);
+            StatusMessage = wentThrough ? "Recorded: the money went back to the card." : "Recorded: the money did not go back to the card.";
+        }
+        catch (PosException ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Settling card transaction {Id} failed", item.Id);
             ErrorMessage = "Unable to save. Please try again.";
         }
         await RefreshCardAttentionAsync();

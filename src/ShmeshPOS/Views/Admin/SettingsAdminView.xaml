@@ -178,7 +178,7 @@
                                 <TextBox Style="{StaticResource FormBox}" MaxLength="300" FontFamily="Consolas, Courier New"
                                          Text="{Binding CardKeyText, UpdateSourceTrigger=PropertyChanged}" />
                                 <TextBlock Style="{StaticResource FormHint}" Margin="0,4,0,0"
-                                           Text="Paste a new key here and press Save. It is kept encrypted on this computer only: never in the database, in backups or in the log, and it is not shown again. A sandbox (test) key charges nothing; the live key charges real cards. Each register needs the key entered once." />
+                                           Text="Paste a new key here and press Save. It is kept encrypted for this Windows account on this computer only: never in the database, in backups or in the log, and it is not shown again. A sandbox (test) key charges nothing; the live key charges real cards. Each register needs the key entered once." />
                                 <Button Content="Remove Saved Key" Style="{StaticResource PosButton}" FontSize="15" MinHeight="40" HorizontalAlignment="Left" Margin="0,8,0,0"
                                         Command="{Binding RemoveCardKeyCommand}"
                                         Visibility="{Binding HasCardKey, Converter={StaticResource BoolToVisibility}}" />
@@ -203,7 +203,7 @@
                                 <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,20,0,16" />
                                 <TextBlock Text="Card payments to check" FontSize="16" FontWeight="Bold" Foreground="{StaticResource DangerBrush}" />
                                 <TextBlock Style="{StaticResource FormHint}" Margin="0,4,0,8"
-                                           Text="These went to the card terminal but did not end up on a saved sale, payment or return. Take Back gives the money back to the card. Mark as Checked only removes the line from this list." />
+                                           Text="These went to the card terminal but did not end up on a saved sale, payment or return. Take Back gives the money back to the card. Mark as Checked only removes the line from this list. A refund or take-back that got no answer has to be looked up in the Cardknox portal: then say whether the money went back." />
                                 <ItemsControl ItemsSource="{Binding CardAttention}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
@@ -221,9 +221,18 @@
                                                                 Command="{Binding DataContext.ReverseCardCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                                 CommandParameter="{Binding}"
                                                                 Visibility="{Binding CanReverse, Converter={StaticResource BoolToVisibility}}" />
+                                                        <Button Content="The Money Went Back" Style="{StaticResource PosButton}" FontSize="15" MinHeight="40" MinWidth="190" Margin="0,0,10,0"
+                                                                Command="{Binding DataContext.CardWentBackCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                CommandParameter="{Binding}"
+                                                                Visibility="{Binding CanSettle, Converter={StaticResource BoolToVisibility}}" />
+                                                        <Button Content="It Did Not Go Back" Style="{StaticResource PosButton}" FontSize="15" MinHeight="40" MinWidth="180" Margin="0,0,10,0"
+                                                                Command="{Binding DataContext.CardDidNotGoBackCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                CommandParameter="{Binding}"
+                                                                Visibility="{Binding CanSettle, Converter={StaticResource BoolToVisibility}}" />
                                                         <Button Content="Mark as Checked" Style="{StaticResource PosButton}" FontSize="15" MinHeight="40" MinWidth="160"
                                                                 Command="{Binding DataContext.MarkCardCheckedCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                                CommandParameter="{Binding}" />
+                                                                CommandParameter="{Binding}"
+                                                                Visibility="{Binding CanDismiss, Converter={StaticResource BoolToVisibility}}" />
                                                     </StackPanel>
                                                 </StackPanel>
                                             </Border>

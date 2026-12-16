@@ -88,8 +88,17 @@ namespace ShmeshPOS.CardBridge
         /// <summary>The gateway was never reached, so nothing was charged or refunded.</summary>
         public bool FailedToConnect;
 
+        /// <summary>
+        /// The request was sent and no answer came back, so it is not known whether the card was charged or
+        /// refunded. The POS records this as "unknown" and never tells the cashier "not charged".
+        /// </summary>
+        public bool OutcomeUnknown;
+
         public static BridgeResult Failed(string message, bool failedToConnect = false) =>
             new BridgeResult { Result = "E", Status = "Error", Error = message, FailedToConnect = failedToConnect };
+
+        public static BridgeResult Unknown(string message) =>
+            new BridgeResult { Result = "E", Status = "Error", Error = message, OutcomeUnknown = true };
 
         public Dictionary<string, object> ToMap() => new Dictionary<string, object>
         {
@@ -108,6 +117,7 @@ namespace ShmeshPOS.CardBridge
             ["batch"] = Batch,
             ["details"] = Details,
             ["failedToConnect"] = FailedToConnect,
+            ["outcomeUnknown"] = OutcomeUnknown,
         };
     }
 

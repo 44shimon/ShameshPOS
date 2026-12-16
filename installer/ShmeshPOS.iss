@@ -86,8 +86,8 @@ Source: "{#DepsDir}\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinst
 Name: "{commonappdata}\ShmeshPOS"; Flags: uninsneveruninstall
 Name: "{commonappdata}\ShmeshPOS\logs"; Permissions: users-modify; Flags: uninsneveruninstall
 Name: "{commonappdata}\ShmeshPOS\backups"; Permissions: users-modify; Flags: uninsneveruninstall
-; Card terminal: this register's encrypted Cardknox key, and whatever the Cardknox SDK writes while it runs.
-Name: "{commonappdata}\ShmeshPOS\card"; Permissions: users-modify; Flags: uninsneveruninstall
+; Nothing for the card terminal here: its encrypted Cardknox key, and whatever the Cardknox SDK writes, are kept
+; in the Windows profile of the account that runs the POS, which no other account on the computer can open.
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"

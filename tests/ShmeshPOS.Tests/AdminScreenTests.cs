@@ -197,10 +197,18 @@ public class AdminScreenTests : PostgresTestBase
         var cardClock = new ShiftedClock();
         var cardKeys = new MemoryCardKeyStore();
         var cardOptions = Options.Create(new CardOptions());
-        var cards = new CardTerminalService(DbFactory, Session, settings, cardKeys, new FakeCardBridge(), options, cardOptions, cardClock,
+        var cardBridge = new FakeCardBridge();
+        var cards = new CardTerminalService(DbFactory, Session, settings, cardKeys, cardBridge, options, cardOptions, cardClock,
             NullLogger<CardTerminalService>.Instance);
         await settings.SaveCardTerminalSettingsAsync("TEST-1", new CardTerminalSettings(true, "Verifone_P400.4", CardConnection.Com, "COM9"));
         await cards.ChargeAsync(4.00m);
+        // ... and one whose take-back got no answer: the administrator has to say whether the money went back.
+        var lostCharge = await cards.ChargeAsync(3.00m);
+        cardBridge.Respond = call => call.Op == "voidrefund"
+            ? new CardBridgeResponse("E", "The connection was lost after the request was sent.", OutcomeUnknown: true)
+            : cardBridge.Approve(call);
+        await Assert.ThrowsAsync<CardOutcomeUnknownException>(() => cards.ReverseAsync(lostCharge.CardTransactionId));
+        cardBridge.Respond = null;
         cardClock.Ahead = TimeSpan.FromMinutes(10);
 
         var settingsVm = new SettingsAdminViewModel(settings, new NoPrinter(), backups, dialogs, files, updates, app, options,
@@ -212,7 +220,10 @@ public class AdminScreenTests : PostgresTestBase
         Assert.True(settingsVm.ShowCardCom);
         Assert.DoesNotContain("Simulator", settingsVm.CardDevices); // only offered when the register's settings file allows it
         Assert.Contains("ending in …cdef", settingsVm.CardKeyStatus);
-        Assert.Equal(4.00m, Assert.Single(settingsVm.CardAttention).Amount);
+        // Newest first: the take-back with no answer, the charge it belongs to (no Take Back until that is settled),
+        // and the charge that simply paid for nothing.
+        Assert.Equal([(3.00m, false, true), (3.00m, false, false), (4.00m, true, false)],
+            settingsVm.CardAttention.Select(i => (i.Amount, i.CanReverse, i.CanSettle)));
         Assert.False(settingsVm.IsDirty);
 
         // A mistake in the card section stops Save before anything is written; a new key is saved and leaves the screen.
@@ -303,7 +314,17 @@ public class AdminScreenTests : PostgresTestBase
             ("returns-card", () => new Views.ReturnsView { DataContext = returnsVm }));
         Assert.True(bindingErrors.Count == 0, string.Join("\n", bindingErrors));
 
-        // Taking back the charge that paid for nothing, from the Settings screen.
+        // From the Settings screen: a line that has to be settled cannot just be marked as checked; the
+        // administrator says that the money went back, which closes that charge too.
+        await settingsVm.MarkCardCheckedCommand.ExecuteAsync(settingsVm.CardAttention[0]);
+        await settingsVm.MarkCardCheckedCommand.ExecuteAsync(settingsVm.CardAttention[1]); // nor the charge that waits for it
+        Assert.Equal(3, settingsVm.CardAttention.Count);
+        await settingsVm.CardWentBackCommand.ExecuteAsync(settingsVm.CardAttention[0]);
+        Assert.Null(settingsVm.ErrorMessage);
+        Assert.Contains("The Money Went Back", dialogs.Confirmations[^1]);
+        Assert.Equal(4.00m, Assert.Single(settingsVm.CardAttention).Amount);
+
+        // Taking back the charge that paid for nothing.
         await settingsVm.ReverseCardCommand.ExecuteAsync(settingsVm.CardAttention[0]);
         Assert.Null(settingsVm.ErrorMessage);
         Assert.Empty(settingsVm.CardAttention);

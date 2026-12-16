@@ -24,9 +24,11 @@ public interface ICardKeyStore
 }
 
 /// <summary>
-/// The key in a file in %ProgramData%\ShmeshPOS\card, encrypted with Windows data protection for this computer:
-/// copied to another computer, the file is useless. Any Windows account on this computer that can read the
-/// file can use it, which is what lets the POS run under whichever account the store chose at install time.
+/// The key in a file in the Windows profile of the account that runs the POS (%LocalAppData%\ShmeshPOS\card),
+/// encrypted with Windows data protection for that account. Another Windows account on the same computer can
+/// neither read the folder nor decrypt the file, and cannot put a different key in its place; copied to another
+/// computer the file is useless. The price: if the POS is run under a second Windows account on this computer,
+/// the key has to be entered once for that account too.
 /// </summary>
 public class DpapiCardKeyStore(string directory) : ICardKeyStore
 {
@@ -46,12 +48,12 @@ public class DpapiCardKeyStore(string directory) : ICardKeyStore
         try
         {
             if (!File.Exists(FilePath)) return null;
-            var plain = ProtectedData.Unprotect(Convert.FromBase64String(File.ReadAllText(FilePath).Trim()), Entropy, DataProtectionScope.LocalMachine);
+            var plain = ProtectedData.Unprotect(Convert.FromBase64String(File.ReadAllText(FilePath).Trim()), Entropy, DataProtectionScope.CurrentUser);
             return Encoding.UTF8.GetString(plain);
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException or IOException or UnauthorizedAccessException)
         {
-            // Damaged, or copied from another computer: treated as "no key", so it has to be entered again.
+            // Damaged, or copied from another computer or Windows account: treated as "no key", so it has to be entered again.
             return null;
         }
     }
@@ -62,7 +64,7 @@ public class DpapiCardKeyStore(string directory) : ICardKeyStore
         try
         {
             Directory.CreateDirectory(directory);
-            var cipher = ProtectedData.Protect(Encoding.UTF8.GetBytes(key), Entropy, DataProtectionScope.LocalMachine);
+            var cipher = ProtectedData.Protect(Encoding.UTF8.GetBytes(key), Entropy, DataProtectionScope.CurrentUser);
             File.WriteAllText(FilePath, Convert.ToBase64String(cipher));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)

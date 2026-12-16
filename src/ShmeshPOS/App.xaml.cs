@@ -120,8 +120,9 @@ public partial class App : Application, IApplicationControl
         builder.Services.AddSingleton<IImportService, ImportService>();
         builder.Services.AddSingleton<IReportService, ReportService>();
         builder.Services.AddSingleton<IHeldSaleService, HeldSaleService>();
-        // Card terminal: its own folder under ProgramData holds the encrypted key and whatever the SDK writes.
-        var cardDirectory = Path.Combine(DataDirectory, "card");
+        // Card terminal: the encrypted key and whatever the SDK writes are kept in the Windows profile of the
+        // account that runs the POS, where no other account on this computer can read or replace them.
+        var cardDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShmeshPOS", "card");
         builder.Services.AddSingleton<ICardKeyStore>(_ => new DpapiCardKeyStore(cardDirectory));
         builder.Services.AddSingleton<ICardBridge>(sp => new CardBridgeProcess(
             sp.GetRequiredService<IOptions<CardOptions>>(), sp.GetRequiredService<ILogger<CardBridgeProcess>>(), cardDirectory));

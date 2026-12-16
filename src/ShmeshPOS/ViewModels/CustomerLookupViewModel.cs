@@ -277,7 +277,7 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
             {
                 BusyText = "Taking back the card payment…";
                 ErrorMessage = await CardReversal.TryAsync(_cardTerminal!, charge, _logger) is { } failure
-                    ? $"{ErrorMessage}\n{failure}\nTell a manager: Administration → Settings → Card terminal."
+                    ? $"{ErrorMessage}\n{failure.Message}\nTell a manager: Administration → Settings → Card terminal."
                     : $"{ErrorMessage}\nThe {charge.Amount:C} charged to {charge.CardLabel} was taken back.";
             }
             IsBusy = false;

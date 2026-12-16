@@ -28,6 +28,12 @@ namespace ShmeshPOS.CardBridge
         private volatile CardknoxRequest _active;
         private volatile bool _cancelRequested;
 
+        /// <summary>
+        /// Set just before the SDK is asked to charge or refund. From then on, anything other than an answer
+        /// (an exception, nothing at all) means the outcome is not known.
+        /// </summary>
+        private volatile bool _sent;
+
         public void Cancel()
         {
             _cancelRequested = true;
@@ -56,8 +62,9 @@ namespace ShmeshPOS.CardBridge
                 }
                 catch (Exception ex)
                 {
-                    // An exception from the SDK does not say whether the gateway was reached.
-                    result = BridgeResult.Failed(Describe(ex));
+                    // Before the request went to the SDK nothing can have happened. Afterwards an exception does
+                    // not say whether the gateway was reached, so the card may have been charged or refunded.
+                    result = _sent ? BridgeResult.Unknown(Describe(ex)) : BridgeResult.Failed(Describe(ex), failedToConnect: true);
                 }
                 finally
                 {
@@ -65,7 +72,8 @@ namespace ShmeshPOS.CardBridge
                 }
             }, null);
             Application.Run();
-            return result ?? BridgeResult.Failed("The card program stopped before the transaction finished.");
+            const string stopped = "The card program stopped before the transaction finished.";
+            return result ?? (_sent ? BridgeResult.Unknown(stopped) : BridgeResult.Failed(stopped, failedToConnect: true));
         }
 
         private BridgeResult Execute(BridgeRequest r, Action<string> status)
@@ -119,6 +127,7 @@ namespace ShmeshPOS.CardBridge
                     request.Listener_TransactionStatus = listener;
                     request.Listener_DeviceStatus = listener;
                     if (_cancelRequested) return BridgeResult.Failed("Transaction cancelled", failedToConnect: true);
+                    _sent = true;
                     return Map(request.ProcessOutOfScope());
 
                 case "refund":
@@ -127,12 +136,14 @@ namespace ShmeshPOS.CardBridge
                     request.xRefNum = r.RefNum;
                     request.xAmount = r.Amount;
                     request.xInvoice = r.Invoice;
+                    _sent = true;
                     return Map(request.Process());
 
                 case "voidrefund":
                     if (r.RefNum <= 0) return BridgeResult.Failed("A reference number is needed.", failedToConnect: true);
                     request.xCommand = "cc:voidrefund";
                     request.xRefNum = r.RefNum;
+                    _sent = true;
                     return Map(request.Process());
 
                 case "test":
@@ -192,7 +203,7 @@ namespace ShmeshPOS.CardBridge
         private static BridgeResult Map(CardknoxResponse response)
         {
             if (response == null)
-                return BridgeResult.Failed("The card terminal gave no answer.");
+                return BridgeResult.Unknown("The card terminal gave no answer.");
 
             var result = (response.xResult ?? "").Trim().ToUpperInvariant();
             return new BridgeResult

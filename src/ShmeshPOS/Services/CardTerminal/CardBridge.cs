@@ -16,13 +16,20 @@ public sealed record CardBridgeCall(
 
 /// <param name="Result">A approved, D declined, E error.</param>
 /// <param name="FailedToConnect">The gateway was never reached: nothing was charged or refunded.</param>
+/// <param name="OutcomeUnknown">
+/// The helper sent the request and got no answer (the SDK failed part-way), so the card may have been charged
+/// or refunded. Only meaningful on an error result.
+/// </param>
 public sealed record CardBridgeResponse(
     string Result, string? Error = null, string? ErrorCode = null, string? RefNum = null, string? AuthCode = null,
     string? AuthAmount = null, string? MaskedCard = null, string? CardType = null, string? EntryMethod = null,
-    string? Batch = null, string? Details = null, bool FailedToConnect = false)
+    string? Batch = null, string? Details = null, bool FailedToConnect = false, bool OutcomeUnknown = false)
 {
     public bool IsApproved => Result == "A";
     public bool IsDeclined => Result == "D";
+
+    /// <summary>Not an answer at all: nobody knows whether the money moved.</summary>
+    public bool IsUnknown => !IsApproved && !IsDeclined && OutcomeUnknown;
 }
 
 /// <summary>The helper program gave no answer.</summary>
@@ -214,7 +221,8 @@ public class CardBridgeProcess(IOptions<CardOptions> options, ILogger<CardBridge
         Text(root, "result") is "A" or "D" ? Text(root, "result")! : "E",
         Text(root, "error"), Text(root, "errorCode"), Text(root, "refNum"), Text(root, "authCode"), Text(root, "authAmount"),
         Text(root, "maskedCard"), Text(root, "cardType"), Text(root, "entryMethod"), Text(root, "batch"), Text(root, "details"),
-        root.TryGetProperty("failedToConnect", out var failed) && failed.ValueKind == JsonValueKind.True);
+        root.TryGetProperty("failedToConnect", out var failed) && failed.ValueKind == JsonValueKind.True,
+        root.TryGetProperty("outcomeUnknown", out var unknown) && unknown.ValueKind == JsonValueKind.True);
 
     private static string? Text(JsonElement root, string name) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : null;

@@ -69,18 +69,23 @@ public partial class ReturnsViewModel(IRefundService refunds, IPaymentService pa
 
     /// <summary>
     /// Where a card refund goes. A card that was charged through the POS gets the money back through the POS;
-    /// any other card is refunded by hand on the card terminal.
+    /// any other card, and any card on a register that only records cards, is refunded by hand.
     /// </summary>
     public string? CardNote
     {
         get
         {
             if (Sale is null || Method?.Method.Kind != PaymentKind.Card) return null;
-            var charged = Sale.Payments.Where(p => p.CardTransactionId is not null).ToList();
+            var charged = Sale.Payments.Where(p => p.CardRefund is not null).ToList();
             if (charged.Count == 0) return "After you press REFUND, refund the card on the card terminal.";
-            var target = charged.FirstOrDefault(p => p.CardRefundable >= RefundTotal) ?? charged.MaxBy(p => p.CardRefundable)!;
-            return target.CardRefundable >= RefundTotal
-                ? $"The money goes back to {target.CardLabel} when you press REFUND. The card is not needed."
+            if (Sale.CardRefundTarget(RefundTotal) is not { CardRefund: { } room } target)
+                return $"This register cannot send money back to a card. After you press REFUND, refund {charged[0].CardLabel} by hand.";
+            if (room.IsUnsaved(RefundTotal))
+                return $"{RefundTotal:C} already went back to {target.CardLabel}, but the return was not saved. Press REFUND to save it: nothing more is sent to the card.";
+            if (room.Problem(RefundTotal) is null)
+                return $"The money goes back to {target.CardLabel} when you press REFUND. The card is not needed.";
+            return room.Unresolved
+                ? $"An earlier refund to {target.CardLabel} got no answer. A manager must check it (Administration → Settings → Card terminal) before more can go back to this card."
                 : $"Only {target.CardRefundable:C} can still go back to {target.CardLabel}. Return fewer items, or give the money back another way.";
         }
     }

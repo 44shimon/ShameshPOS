@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Windows.Input;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,6 +25,9 @@ internal sealed class FakeCardBridge : ICardBridge
     /// <summary>Replace to decline, fail or throw. Null means "approve".</summary>
     public Func<CardBridgeCall, CardBridgeResponse>? Respond { get; set; }
 
+    /// <summary>As <see cref="Respond"/>, for a test that does something else while the request is "at the gateway".</summary>
+    public Func<CardBridgeCall, Task<CardBridgeResponse>>? RespondAsync { get; set; }
+
     public CardBridgeResponse Approve(CardBridgeCall call) => new(
         "A", RefNum: (_nextRefNum++).ToString(CultureInfo.InvariantCulture), AuthCode: "OK1234",
         AuthAmount: call.Amount?.ToString("0.00", CultureInfo.InvariantCulture),
@@ -34,7 +38,7 @@ internal sealed class FakeCardBridge : ICardBridge
     {
         Calls.Add(call);
         status?.Report("Present card");
-        return Task.FromResult(Respond?.Invoke(call) ?? Approve(call));
+        return RespondAsync?.Invoke(call) ?? Task.FromResult(Respond?.Invoke(call) ?? Approve(call));
     }
 }
 
@@ -59,10 +63,17 @@ internal sealed class ScriptedDialogs : IDialogService
 {
     public List<string> Confirmations { get; } = [];
 
+    /// <summary>Everything shown, question or message: "title\nmessage".</summary>
+    public List<string> Shown { get; } = [];
+
     /// <summary>Answer for a confirmation, by title. Unlisted titles are confirmed.</summary>
     public Dictionary<string, bool> Answers { get; } = [];
 
-    public Task ShowMessageAsync(string title, string message, string okText = "OK") => Task.CompletedTask;
+    public Task ShowMessageAsync(string title, string message, string okText = "OK")
+    {
+        Shown.Add($"{title}\n{message}");
+        return Task.CompletedTask;
+    }
     public Task<bool> ShowMessageWithActionAsync(string title, string message, string okText, string actionText) => Task.FromResult(false);
     public Task<string?> PromptAsync(string title, string message, string confirmText, string cancelText = "Cancel", int maxLength = 60) =>
         Task.FromResult<string?>(null);
@@ -70,6 +81,7 @@ internal sealed class ScriptedDialogs : IDialogService
     public Task<bool> ConfirmAsync(string title, string message, string confirmText = "Yes", string cancelText = "No")
     {
         Confirmations.Add(title);
+        Shown.Add($"{title}\n{message}");
         return Task.FromResult(Answers.GetValueOrDefault(title, true));
     }
 }
@@ -85,6 +97,8 @@ internal sealed class FakeCardTerminal : ICardTerminalService
     public Exception? ReverseFailure { get; set; }
 
     public Task<bool> IsEnabledAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+    public Task<bool> RefundsByHandAsync(CancellationToken cancellationToken = default) => Task.FromResult(false);
+    public Task SettleAsync(long cardTransactionId, bool wentThrough, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public Task<CardCharge> ChargeAsync(decimal amount, IProgress<string>? status = null, CancellationToken cancelOnTerminal = default)
     {
@@ -176,6 +190,12 @@ public class CardSettingsTests
             Assert.Throws<PosException>(() => store.Save("too short"));
             Assert.Throws<PosException>(() => store.Save("a key with spaces in the middle of it"));
             Assert.Equal(key, store.Load()); // a rejected key does not replace the saved one
+
+            // Encrypted for this Windows account only: not something any account on the computer can open.
+            var blob = Convert.FromBase64String(File.ReadAllText(Path.Combine(folder, DpapiCardKeyStore.FileName)));
+            var forAnyAccount = ProtectedData.Protect([1, 2, 3], null, DataProtectionScope.LocalMachine);
+            Assert.NotEqual(0, BitConverter.ToInt32(forAnyAccount, 40) & 0x4); // where Windows marks "any account on this computer"
+            Assert.Equal(0, BitConverter.ToInt32(blob, 40) & 0x4);
 
             File.WriteAllText(Path.Combine(folder, DpapiCardKeyStore.FileName), "not a protected key");
             Assert.Null(store.Load());
@@ -342,6 +362,21 @@ public class CardBridgeProcessTests : IDisposable
         Assert.False(missing.OutcomeUnknown);
     }
 
+    [Fact]
+    public async Task A_request_that_went_out_and_got_no_answer_is_reported_as_unknown_not_as_an_error()
+    {
+        // .05: the simulator answers as the real processor does when the SDK fails after the request was sent.
+        var lost = await Bridge().RunAsync(new CardBridgeCall("sale", Simulator, null, 3.05m, "INV8"));
+        Assert.True(lost.IsUnknown);
+        Assert.False(lost.IsApproved || lost.IsDeclined);
+
+        var refund = await Bridge().RunAsync(new CardBridgeCall("refund", Simulator, null, 3.05m, "INV9", "9000000001"));
+        Assert.True(refund.IsUnknown);
+
+        // An ordinary error is an answer: nothing was charged.
+        Assert.False((await Bridge().RunAsync(new CardBridgeCall("sale", Simulator, null, 3.02m, "INV10"))).IsUnknown);
+    }
+
     /// <summary>Reports on the calling thread, so a test sees every message before the call returns.</summary>
     private sealed class SyncProgress(Action<string> report) : IProgress<string>
     {
@@ -358,6 +393,7 @@ public class CardPaymentScreenTests
 {
     private static readonly PaymentMethod Cash = new() { Id = 1, Code = "CASH", Name = "Cash", Kind = PaymentKind.Cash };
     private static readonly PaymentMethod Card = new() { Id = 2, Code = "CREDIT", Name = "Credit Card", Kind = PaymentKind.Card };
+    private static readonly PaymentMethod Gift = new() { Id = 3, Code = "GIFT", Name = "Gift Card", Kind = PaymentKind.Other };
     private readonly FakeCardTerminal _terminal = new();
     private readonly FakeSales _sales = new();
     private readonly ScriptedDialogs _dialogs = new();
@@ -366,7 +402,7 @@ public class CardPaymentScreenTests
 
     private PaymentViewModel Screen(bool withTerminal = true)
     {
-        var vm = new PaymentViewModel([new SaleLineInput(1, "Coke", 5.50m, 0m, 1)], 5.50m, [Cash, Card], null, _sales, _dialogs,
+        var vm = new PaymentViewModel([new SaleLineInput(1, "Coke", 5.50m, 0m, 1)], 5.50m, [Cash, Card, Gift], null, _sales, _dialogs,
             NullLogger.Instance, null, withTerminal ? _terminal : null);
         vm.SelectMethodCommand.Execute(vm.Methods.Single(m => m.Method.Kind == PaymentKind.Card));
         return vm;
@@ -499,6 +535,88 @@ public class CardPaymentScreenTests
         Assert.Equal([100L], _terminal.Reversed);
         Assert.Empty(vm.Parts);
         Assert.Equal(5.50m, vm.Remaining);
+    }
+
+    [Fact]
+    public async Task A_take_back_with_no_answer_takes_the_part_off_the_sale_and_says_it_is_not_known()
+    {
+        var vm = Screen();
+        vm.AmountText = "2.00";
+        await vm.CompleteCommand.ExecuteAsync(null);
+        _terminal.ReverseFailure = new CardOutcomeUnknownException("The card terminal did not answer in time.\nThe $2.00 MAY have gone back to the card.");
+
+        await vm.RemovePartCommand.ExecuteAsync(vm.Parts[0]);
+
+        // The POS would refuse that charge for the sale now, so it is not left on screen as if it still paid.
+        Assert.Empty(vm.Parts);
+        Assert.Equal(5.50m, vm.Remaining);
+        Assert.Contains("not known whether $2.00 on Visa ••1111", vm.ErrorMessage);
+        Assert.Contains("can no longer pay for this sale", vm.ErrorMessage);
+        Assert.DoesNotContain("NOT taken back", vm.ErrorMessage);
+
+        // The same when the whole payment is cancelled: the cashier is told, and the payment screen closes.
+        vm.AmountText = "2.00";
+        await vm.CompleteCommand.ExecuteAsync(null);
+        var cancelled = false;
+        vm.Cancelled += (_, _) => cancelled = true;
+        await vm.CancelCommand.ExecuteAsync(null);
+        Assert.True(cancelled);
+        Assert.Empty(vm.Parts);
+        Assert.Contains(_dialogs.Shown, s => s.StartsWith("Card Payment May Not Be Taken Back") && s.Contains("Tell a manager"));
+        Assert.DoesNotContain("Card Payment NOT Taken Back", _dialogs.Confirmations);
+    }
+
+    [Fact]
+    public async Task Nothing_is_charged_for_a_part_the_sale_could_not_be_saved_with()
+    {
+        // Nine parts are on the sale: the tenth is the last one a sale can have.
+        var vm = Screen();
+        for (var i = 0; i < SaleService.MaxPayments - 1; i++) vm.Parts.Add(new PartPayment(Cash, 0.10m));
+        Assert.Equal(4.60m, vm.Remaining);
+
+        vm.AmountText = "1.00";
+        Assert.Contains("last of the 10 parts", vm.Problem);
+        Assert.False(vm.CanComplete);
+        await vm.CompleteCommand.ExecuteAsync(null);
+        Assert.Empty(_terminal.Charged);
+
+        // With ten parts and money still due, no further part is taken at all.
+        vm.Parts.Add(new PartPayment(Cash, 0.10m));
+        vm.AmountText = "";
+        Assert.Contains("at most 10 parts", vm.Problem);
+        await vm.CompleteCommand.ExecuteAsync(null);
+        Assert.Empty(_terminal.Charged);
+
+        // The tenth part may be the card, when it pays all that is left.
+        vm.Parts.RemoveAt(vm.Parts.Count - 1);
+        Assert.Null(vm.Problem);
+        Assert.Equal("CHARGE $4.60", vm.ActionText);
+        await vm.CompleteCommand.ExecuteAsync(null);
+        Assert.Equal([4.60m], _terminal.Charged);
+        Assert.Equal(SaleService.MaxPayments, Assert.Single(_sales.Requests).Payments.Count);
+    }
+
+    [Fact]
+    public async Task Cancelling_still_reminds_the_cashier_of_a_part_that_was_taken_on_another_device()
+    {
+        var vm = Screen();
+        vm.SelectMethodCommand.Execute(vm.Methods.Single(m => m.Method.Kind == PaymentKind.Other));
+        vm.AmountText = "1.00";
+        await vm.CompleteCommand.ExecuteAsync(null);
+        vm.SelectMethodCommand.Execute(vm.Methods.Single(m => m.Method.Kind == PaymentKind.Card));
+        vm.AmountText = "2.00";
+        await vm.CompleteCommand.ExecuteAsync(null);
+        Assert.Equal(2, vm.Parts.Count);
+        var cancelled = false;
+        vm.Cancelled += (_, _) => cancelled = true;
+
+        await vm.CancelCommand.ExecuteAsync(null);
+
+        Assert.True(cancelled);
+        Assert.Equal([100L], _terminal.Reversed);
+        var question = Assert.Single(_dialogs.Shown);
+        Assert.Contains("$2.00 was already charged to the card", question);
+        Assert.Contains("Gift Card $1.00 was taken separately and is NOT taken back from here", question);
     }
 
     [Fact]
@@ -727,6 +845,280 @@ public class CardTerminalIntegrationTests : PostgresTestBase
         Assert.NotNull(rows[1].VoidedAt);
         Assert.Equal((rows[1].Id, CardTransactionStatus.Approved), (rows[2].OriginalId!.Value, rows[2].Status));
         Assert.Equal(1, await db.Sales.CountAsync(s => s.Id == sale.SaleId));
+    }
+
+    [PostgresFact]
+    public async Task An_answer_that_was_lost_on_the_way_is_unknown_and_shown_to_an_administrator_at_once()
+    {
+        await EnableAsync();
+        // What the helper reports when the SDK fails after the request went out: an "error" that is no answer.
+        _bridge.Respond = _ => new CardBridgeResponse("E", "The connection was lost after the request was sent.", OutcomeUnknown: true);
+
+        var unknown = await Assert.ThrowsAsync<CardOutcomeUnknownException>(() => Cards().ChargeAsync(7.25m));
+        Assert.Contains("MAY have been charged $7.25", unknown.Message);
+        Assert.DoesNotContain("not charged", unknown.Message);
+
+        // An unknown outcome gets no clearer by waiting, so it is not held back for five minutes.
+        var item = Assert.Single(await Cards().GetNeedingAttentionAsync());
+        Assert.Equal((7.25m, CardTransactionStatus.Unknown, false, false), (item.Amount, item.Status, item.CanReverse, item.CanSettle));
+    }
+
+    [PostgresFact]
+    public async Task A_take_back_with_no_answer_rules_the_charge_out_until_an_administrator_settles_it()
+    {
+        await EnableAsync();
+        var (coke, _, _, card) = await FixturesAsync();
+        var charge = await Cards().ChargeAsync(4.00m);
+        CardBridgeResponse Lost(CardBridgeCall call) => call.Op == "sale"
+            ? _bridge.Approve(call)
+            : throw new CardBridgeException("The card terminal did not answer in time.", outcomeUnknown: true);
+        Task<CompletedSale> PayWith(CardCharge c) => Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 2)],
+            [new PaymentInput(card.Id, null, null, c.CardTransactionId)]));
+
+        _bridge.Respond = Lost;
+        var lost = await Assert.ThrowsAsync<CardOutcomeUnknownException>(() => Cards().ReverseAsync(charge.CardTransactionId));
+        Assert.Contains("MAY have gone back", lost.Message);
+
+        // The money may be gone: the charge cannot pay for a sale, and it is not taken back a second time.
+        _bridge.Respond = null;
+        _bridge.Calls.Clear();
+        Assert.Contains("not known whether", (await Assert.ThrowsAsync<PosException>(() => PayWith(charge))).Message);
+        Assert.Contains("got no answer", (await Assert.ThrowsAsync<PosException>(() => Cards().ReverseAsync(charge.CardTransactionId))).Message);
+        Assert.Empty(_bridge.Calls);
+
+        // The attempt is in front of an administrator at once, with the charge's reference to look up. It can
+        // only be settled, not dismissed, and the charge itself offers no Take Back while it is open.
+        var attempt = Assert.Single(await Cards().GetNeedingAttentionAsync());
+        Assert.Equal((CardTransactionKind.Void, true, charge.RefNum, 4.00m), (attempt.Kind, attempt.CanSettle, attempt.RefNum, attempt.Amount));
+        Assert.False(attempt.CanDismiss);
+        await Assert.ThrowsAsync<PosException>(() => Cards().MarkReviewedAsync(attempt.Id));
+        await Assert.ThrowsAsync<PosException>(() => Cards().MarkReviewedAsync(charge.CardTransactionId));
+        _clock.Ahead = TimeSpan.FromMinutes(10);
+        var both = await Cards().GetNeedingAttentionAsync();
+        Assert.Equal(2, both.Count);
+        var waiting = both.Single(i => i.Id == charge.CardTransactionId);
+        Assert.Equal((false, false, false), (waiting.CanReverse, waiting.CanSettle, waiting.CanDismiss));
+
+        // Cardknox shows it did not go through: the charge is whole again, and is now taken back for real.
+        await Cards().SettleAsync(attempt.Id, wentThrough: false);
+        var whole = Assert.Single(await Cards().GetNeedingAttentionAsync());
+        Assert.Equal((charge.CardTransactionId, true, true), (whole.Id, whole.CanReverse, whole.CanDismiss));
+        await Cards().ReverseAsync(charge.CardTransactionId);
+        Assert.Equal("voidrefund", Assert.Single(_bridge.Calls).Op);
+        Assert.Empty(await Cards().GetNeedingAttentionAsync());
+
+        // Another charge, and this time Cardknox shows the money did go back: nothing more is sent, ever.
+        var second = await Cards().ChargeAsync(4.00m);
+        _bridge.Respond = Lost;
+        await Assert.ThrowsAsync<CardOutcomeUnknownException>(() => Cards().ReverseAsync(second.CardTransactionId));
+        _bridge.Respond = null;
+        _bridge.Calls.Clear();
+        await Cards().SettleAsync((await Cards().GetNeedingAttentionAsync()).Single(i => i.CanSettle).Id, wentThrough: true);
+        _clock.Ahead = TimeSpan.FromMinutes(20);
+        Assert.Empty(await Cards().GetNeedingAttentionAsync());
+        await Cards().ReverseAsync(second.CardTransactionId); // already taken back
+        Assert.Empty(_bridge.Calls);
+        Assert.Contains("taken back", (await Assert.ThrowsAsync<PosException>(() => PayWith(second))).Message);
+
+        await using var db = DbFactory.CreateDbContext();
+        Assert.NotNull((await db.CardTransactions.SingleAsync(c => c.Id == second.CardTransactionId)).VoidedAt);
+        Assert.Equal(0, await db.Sales.CountAsync());
+    }
+
+    [PostgresFact]
+    public async Task A_sale_cannot_be_saved_with_a_charge_while_it_is_being_taken_back()
+    {
+        await EnableAsync();
+        var (coke, _, _, card) = await FixturesAsync();
+        var charge = await Cards().ChargeAsync(4.00m);
+
+        // An administrator presses Take Back; while the void is at the gateway, the cashier who still has the
+        // charge on the payment screen presses COMPLETE.
+        PosException? refused = null;
+        _bridge.RespondAsync = async call =>
+        {
+            if (call.Op == "voidrefund")
+                refused = await Assert.ThrowsAsync<PosException>(() => Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 2)],
+                    [new PaymentInput(card.Id, null, null, charge.CardTransactionId)])));
+            return _bridge.Approve(call);
+        };
+        await Cards().ReverseAsync(charge.CardTransactionId);
+
+        Assert.NotNull(refused);
+        Assert.Contains("not known whether", refused.Message);
+        await using var db = DbFactory.CreateDbContext();
+        Assert.Equal(0, await db.Sales.CountAsync());
+        Assert.NotNull((await db.CardTransactions.SingleAsync(c => c.Id == charge.CardTransactionId)).VoidedAt);
+    }
+
+    [PostgresFact]
+    public async Task A_refund_with_no_answer_stops_further_refunds_to_that_card_and_is_never_sent_twice()
+    {
+        await EnableAsync();
+        var (_, _, _, card) = await FixturesAsync();
+        var (sale, charge) = await CardSaleAsync();
+        var coke = (await Refunds().FindSaleAsync(sale.ReceiptNumber)).Lines.Single(l => l.Name == "Coke");
+        var oneCoke = new RefundRequest(sale.SaleId, [new RefundLineRequest(coke.SaleItemId, 1)], card.Id, null);
+        async Task<CardRefundState> RoomAsync() => (await Refunds().FindSaleAsync(sale.ReceiptNumber)).Payments[0].CardRefund!;
+
+        _bridge.Respond = call => call.Op == "sale"
+            ? _bridge.Approve(call)
+            : new CardBridgeResponse("E", "The connection was lost after the request was sent.", OutcomeUnknown: true);
+        var lost = await Assert.ThrowsAsync<CardOutcomeUnknownException>(() => Refunds().RefundAsync(oneCoke));
+        Assert.Contains("MAY have gone back", lost.Message);
+
+        // Pressing REFUND again sends nothing: nobody knows yet whether the first one went through.
+        _bridge.Respond = null;
+        _bridge.Calls.Clear();
+        Assert.Contains("got no answer", (await Assert.ThrowsAsync<PosException>(() => Refunds().RefundAsync(oneCoke))).Message);
+        Assert.Empty(_bridge.Calls);
+        Assert.True((await RoomAsync()).Unresolved);
+        await using (var db = DbFactory.CreateDbContext())
+            Assert.Equal(0, await db.Refunds.CountAsync());
+
+        // Cardknox shows that it went through. The return is done again and saved with that refund.
+        var open = Assert.Single(await Cards().GetNeedingAttentionAsync());
+        Assert.Equal((CardTransactionKind.Refund, true, 2.00m, charge.RefNum), (open.Kind, open.CanSettle, open.Amount, open.RefNum));
+        await Cards().SettleAsync(open.Id, wentThrough: true);
+        var room = await RoomAsync();
+        Assert.Equal((3.50m, false, true), (room.Refundable, room.Unresolved, room.IsUnsaved(2.00m)));
+
+        var refund = await Refunds().RefundAsync(oneCoke);
+        Assert.Empty(_bridge.Calls);
+        Assert.Equal((2.00m, "Visa ••1111"), (refund.Total, refund.CardLabel));
+        await using (var db = DbFactory.CreateDbContext())
+            Assert.Equal(open.Id, (await db.Refunds.SingleAsync()).CardTransactionId);
+        _clock.Ahead = TimeSpan.FromMinutes(10);
+        Assert.Empty(await Cards().GetNeedingAttentionAsync());
+        _clock.Ahead = TimeSpan.Zero;
+
+        // The second Coke: again no answer, but this time Cardknox shows nothing went back, so it is sent again.
+        _bridge.Respond = call => throw new CardBridgeException("The card terminal did not answer in time.", outcomeUnknown: true);
+        await Assert.ThrowsAsync<CardOutcomeUnknownException>(() => Refunds().RefundAsync(oneCoke));
+        _bridge.Respond = null;
+        _bridge.Calls.Clear();
+        await Cards().SettleAsync(Assert.Single(await Cards().GetNeedingAttentionAsync()).Id, wentThrough: false);
+        Assert.Equal((3.50m, false, false), ((await RoomAsync()).Refundable, (await RoomAsync()).Unresolved, (await RoomAsync()).IsUnsaved(2.00m)));
+        await Refunds().RefundAsync(oneCoke);
+        Assert.Equal(("refund", 2.00m), (Assert.Single(_bridge.Calls).Op, _bridge.Calls[0].Amount!.Value));
+        Assert.Equal(1.50m, await Cards().GetRefundableAsync(charge.CardTransactionId));
+    }
+
+    [PostgresFact]
+    public async Task A_refund_whose_return_could_not_be_saved_is_used_by_the_next_try_instead_of_refunding_twice()
+    {
+        await EnableAsync();
+        var (_, _, _, card) = await FixturesAsync();
+        var (sale, charge) = await CardSaleAsync();
+        var found = await Refunds().FindSaleAsync(sale.ReceiptNumber);
+        var everything = new RefundRequest(sale.SaleId, [.. found.Lines.Select(l => new RefundLineRequest(l.SaleItemId, l.Remaining))], card.Id, null);
+
+        // As when the gateway approved the refund and saving the return then failed: the money is back, no return.
+        var sent = await Cards().RefundAsync(charge.CardTransactionId, 5.50m);
+        _bridge.Calls.Clear();
+        _clock.Ahead = TimeSpan.FromMinutes(10);
+        Assert.Contains("return was not saved", Assert.Single(await Cards().GetNeedingAttentionAsync()).Problem);
+        _clock.Ahead = TimeSpan.Zero;
+
+        // Nothing is left to refund on the card, and still the return of that amount goes through: with the same refund.
+        found = await Refunds().FindSaleAsync(sale.ReceiptNumber);
+        Assert.Equal(0m, found.Payments[0].CardRefundable);
+        Assert.Null(found.CardRefundTarget(5.50m)!.CardRefund!.Problem(5.50m));
+        Assert.Contains("already refunded in full", found.CardRefundTarget(2.00m)!.CardRefund!.Problem(2.00m));
+
+        var refund = await Refunds().RefundAsync(everything);
+        Assert.Empty(_bridge.Calls);
+        Assert.Equal((5.50m, "Visa ••1111"), (refund.Total, refund.CardLabel));
+        await using (var db = DbFactory.CreateDbContext())
+            Assert.Equal(sent.CardTransactionId, (await db.Refunds.SingleAsync()).CardTransactionId);
+        _clock.Ahead = TimeSpan.FromMinutes(10);
+        Assert.Empty(await Cards().GetNeedingAttentionAsync());
+        _clock.Ahead = TimeSpan.Zero;
+
+        // One that an administrator marked as checked was dealt with another way: it is not used for a later return.
+        var (sale2, charge2) = await CardSaleAsync();
+        var coke2 = (await Refunds().FindSaleAsync(sale2.ReceiptNumber)).Lines.Single(l => l.Name == "Coke");
+        var handled = await Cards().RefundAsync(charge2.CardTransactionId, 2.00m);
+        await Cards().MarkReviewedAsync(handled.CardTransactionId);
+        _bridge.Calls.Clear();
+        await Refunds().RefundAsync(new RefundRequest(sale2.SaleId, [new RefundLineRequest(coke2.SaleItemId, 1)], card.Id, null));
+        Assert.Equal(("refund", 2.00m), (Assert.Single(_bridge.Calls).Op, _bridge.Calls[0].Amount!.Value));
+    }
+
+    [PostgresFact]
+    public async Task A_card_refund_waits_for_the_gateway_without_keeping_other_registers_from_selling_the_product()
+    {
+        await EnableAsync();
+        var (coke, _, _, card) = await FixturesAsync();
+        await using (var db = DbFactory.CreateDbContext())
+            await db.Products.Where(p => p.Id == coke.Id).ExecuteUpdateAsync(p => p.SetProperty(x => x.TrackStock, true).SetProperty(x => x.StockQuantity, 10));
+        var (sale, _) = await CardSaleAsync();
+        var line = (await Refunds().FindSaleAsync(sale.ReceiptNumber)).Lines.Single(l => l.Name == "Coke");
+
+        // While the refund is at the gateway, another register sells the same product: its row must be free.
+        var free = false;
+        _bridge.RespondAsync = async call =>
+        {
+            if (call.Op != "sale")
+            {
+                await using var other = DbFactory.CreateDbContext();
+                await using var transaction = await other.Database.BeginTransactionAsync();
+                await other.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM products WHERE id = {coke.Id} FOR UPDATE NOWAIT");
+                free = true;
+            }
+            return _bridge.Approve(call);
+        };
+        var refund = await Refunds().RefundAsync(new RefundRequest(sale.SaleId, [new RefundLineRequest(line.SaleItemId, 1)], card.Id, null));
+
+        Assert.True(free);
+        Assert.Equal("Visa ••1111", refund.CardLabel);
+        await using var check = DbFactory.CreateDbContext();
+        Assert.Equal(9, (await check.Products.SingleAsync(p => p.Id == coke.Id)).StockQuantity); // 10 - 2 sold + 1 back
+        Assert.Equal(1, await check.StockMovements.CountAsync(m => m.ProductId == coke.Id && m.Type == StockMovementType.Refund));
+    }
+
+    [PostgresFact]
+    public async Task A_register_that_only_records_cards_refunds_a_card_by_hand_as_before()
+    {
+        await EnableAsync();
+        var (_, _, _, card) = await FixturesAsync();
+        var (sale, _) = await CardSaleAsync();
+        var coke = (await Refunds().FindSaleAsync(sale.ReceiptNumber)).Lines.Single(l => l.Name == "Coke");
+        var oneCoke = new RefundRequest(sale.SaleId, [new RefundLineRequest(coke.SaleItemId, 1)], card.Id, null);
+
+        // Another register: its terminal is off and no key is saved for it.
+        var register2 = Options.Create(new PosOptions { TerminalName = "TEST-2" });
+        CardTerminalService CardsOn2(ICardKeyStore keys) => new(DbFactory, Session, Settings(), keys, _bridge, register2,
+            Options.Create(new CardOptions()), _clock, NullLogger<CardTerminalService>.Instance);
+        RefundService RefundsOn2(ICardKeyStore keys) =>
+            new(DbFactory, Session, register2, TimeProvider.System, NullLogger<RefundService>.Instance, CardsOn2(keys));
+        var noKey = new MemoryCardKeyStore(null);
+
+        var found = await RefundsOn2(noKey).FindSaleAsync(sale.ReceiptNumber);
+        Assert.True(found.CardRefundsByHand);
+        Assert.Null(found.CardRefundTarget(2.00m));
+        _bridge.Calls.Clear();
+        var byHand = await RefundsOn2(noKey).RefundAsync(oneCoke);
+        Assert.Null(byHand.CardLabel);
+        Assert.Empty(_bridge.Calls);
+        await using (var db = DbFactory.CreateDbContext())
+            Assert.Null((await db.Refunds.SingleAsync()).CardTransactionId);
+
+        // With the key saved, a register refunds through the POS even with its terminal off: no card is read.
+        Assert.False((await RefundsOn2(_keys).FindSaleAsync(sale.ReceiptNumber)).CardRefundsByHand);
+        Assert.Equal("Visa ••1111", (await RefundsOn2(_keys).RefundAsync(oneCoke)).CardLabel);
+        Assert.Equal("refund", Assert.Single(_bridge.Calls).Op);
+
+        // A register whose terminal is on but whose key is gone does not quietly fall back to "by hand".
+        _keys.Clear();
+        _bridge.Calls.Clear();
+        var chips = (await Refunds().FindSaleAsync(sale.ReceiptNumber)).Lines.Single(l => l.Name == "Chips");
+        var noRefund = await Assert.ThrowsAsync<CardDeclinedException>(() => Refunds().RefundAsync(
+            new RefundRequest(sale.SaleId, [new RefundLineRequest(chips.SaleItemId, 1)], card.Id, null)));
+        Assert.Contains("No Cardknox key", noRefund.Message);
+        Assert.Empty(_bridge.Calls);
+        await using var check = DbFactory.CreateDbContext();
+        Assert.Equal(2, await check.Refunds.CountAsync());
     }
 
     [PostgresFact]
