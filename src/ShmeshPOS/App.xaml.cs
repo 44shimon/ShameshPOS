@@ -96,6 +96,7 @@ public partial class App : Application, IApplicationControl
         builder.Services.Configure<BackupOptions>(builder.Configuration.GetSection(BackupOptions.SectionName));
         builder.Services.Configure<UpdateOptions>(builder.Configuration.GetSection(UpdateOptions.SectionName));
         builder.Services.Configure<CardOptions>(builder.Configuration.GetSection(CardOptions.SectionName));
+        builder.Services.Configure<FeedbackOptions>(builder.Configuration.GetSection(FeedbackOptions.SectionName));
 
         var connectionString = builder.Configuration.GetConnectionString(DbConfigurator.ConnectionStringName);
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -148,6 +149,20 @@ public partial class App : Application, IApplicationControl
             sp.GetRequiredService<IOptions<UpdateOptions>>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<UpdateService>>()));
+
+        // Feedback written on this register waits in the Windows profile of the account that runs the POS until
+        // the sheet has it.
+        var feedbackDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShmeshPOS", "feedback");
+        builder.Services.AddSingleton<IFeedbackService>(sp => new FeedbackService(
+            new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(3) },
+            sp.GetRequiredService<ISessionService>(),
+            sp.GetRequiredService<ISettingsService>(),
+            sp.GetRequiredService<IOptions<PosOptions>>(),
+            sp.GetRequiredService<IOptions<FeedbackOptions>>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<FeedbackService>>(),
+            feedbackDirectory));
+        builder.Services.AddHostedService<FeedbackSender>();
 
         // UI
         builder.Services.AddSingleton<DialogService>();

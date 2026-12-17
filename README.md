@@ -21,7 +21,8 @@ src/ShmeshPOS.CardBridge/  Card terminal helper: a small 32-bit .NET Framework 4
                      card transaction (the Cardknox SDK only runs that way); includes a simulator
 vendor/cardknox/     The Cardknox SDK files (not in source control; see Card terminal)
 tests/ShmeshPOS.Tests/  Unit tests + PostgreSQL integration tests
-scripts/            Database setup SQL, publish and installer build scripts, icon generator
+scripts/            Database setup SQL, publish and installer build scripts, icon generator, and the script behind
+                     the feedback sheet (feedback-sheet/)
 installer/          Inno Setup script for ShmeshPOS-Setup-<version>.exe
 ```
 
@@ -73,6 +74,8 @@ Alternatively omit `Password` from the connection string and use a PostgreSQL
 | `Card:TerminalTimeoutSeconds` | `120` | How long the terminal waits for the customer's card |
 | `Card:BridgeTimeoutSeconds` | `300` | How long the POS waits for any answer before it stops the helper and records the outcome as unknown |
 | `Card:BridgePath` | *(empty)* | Full path of `ShmeshPOS.CardBridge.exe` if it is not in the `CardBridge` folder next to the POS |
+| `Feedback:Url` | built in | Where **Send Feedback** sends to: the web address of the feedback sheet (must start with `https://`). `""` turns feedback off on this register |
+| `Feedback:RetryMinutes` | `15` | How often feedback that could not be sent is tried again |
 
 Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs are never logged.
 
@@ -92,7 +95,7 @@ Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs
 | Key | Action |
 |---|---|
 | F2 | Focus search (clears it) |
-| F3 | Menu (↑/↓ + Enter, or the item number; Esc closes) |
+| F3 | Menu (↑/↓ + Enter, or the number or letter beside the item; Esc closes) |
 | F4 | Customer: attach a customer to the sale, or take a payment on their account |
 | F6 | Discount on the selected item or the whole sale (administrators) |
 | F8 | Payment |
@@ -389,6 +392,29 @@ password, allow the registers in `pg_hba.conf`, and install every computer as **
 `register-appsettings.example.json` to `%ProgramData%\ShmeshPOS\appsettings.json`, fill it in and restrict its
 permissions by hand.
 
+## Feedback (F3 → F Send Feedback)
+
+Everyone who is logged in can tell the makers of the POS what is not working or what would make it better:
+**F3 → F**, choose *A problem*, *An idea* or *Something else*, write the message (Enter starts a new line; up
+to 2,000 characters), give a phone number and an e-mail address, and press **Send Feedback** (or Ctrl+Enter).
+The phone number and the e-mail address are both required, so that every feedback can be answered: the
+button stays grey, and the form says what is still needed, until the message and both of them are filled in.
+
+- **What is sent:** the message, its kind, the phone number, the e-mail address, the store's name (the first line of the receipt
+  heading, or `Pos:StoreName`), the register's name, the user's name, the POS version and when it was written.
+  Nothing about sales, customers or cards is sent, and the words are not written to the log.
+- **Where it goes:** one Google Sheet, one row for each feedback. The script behind the sheet and the one-time
+  setup are in [`scripts\feedback-sheet`](scripts/feedback-sheet/README.md).
+- **Without internet:** the feedback is kept on the register (`%LocalAppData%\ShmeshPOS\feedback`, in the
+  Windows profile of the account that runs the POS) and sent by itself: a minute after the POS starts, and then
+  every 15 minutes while it runs. The writer is told which of the two happened. Every feedback carries an id
+  and the sheet ignores one it already has, so nothing arrives twice. When 100 are waiting, the register is
+  clearly not getting through and new feedback is refused with that explanation.
+- **The address** of the sheet's web app is built in (`FeedbackOptions.DefaultUrl`). A register's
+  `appsettings.json` can name another one with `Feedback:Url`, or `""` to take **Send Feedback** out of the
+  menu on that register. Registers behind an internet filter must be allowed to reach `script.google.com` and
+  `script.googleusercontent.com`.
+
 ## Customer accounts
 
 Customers can have a charge account: purchases are charged to the account and paid off later.
@@ -529,4 +555,5 @@ deployment, plus customer accounts, spreadsheet import and the 10-item main scre
 Phase 6 added hold/retrieve, returns and refunds, and the cash drawer. Phase 7 added shifts with opening
 float and closing cash count, discounts, split payments, and stock tracking.
 Version 0.4.0 added the Cardknox card terminal. Version 0.4.1 added Cardknox's payment screen for registers
-without a terminal (typed cards and USB swipers).
+without a terminal (typed cards and USB swipers). Version 0.5.0 added Send Feedback, which collects what the
+people at the registers write in a Google Sheet.

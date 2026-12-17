@@ -1,0 +1,171 @@
+<UserControl x:Class="ShmeshPOS.Views.FeedbackView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <!-- What the feedback is about: the chosen one is highlighted by its DataTrigger. -->
+        <Style x:Key="KindBase" TargetType="Button" BasedOn="{StaticResource PosButton}">
+            <Setter Property="Margin" Value="4" />
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="BorderThickness" Value="2" />
+        </Style>
+
+        <!-- Like FormBox, but the text starts at the top: the message runs over several lines. -->
+        <Style x:Key="MessageBox" TargetType="TextBox">
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+            <Setter Property="AcceptsReturn" Value="True" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="White" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1.5" CornerRadius="8">
+                            <ScrollViewer x:Name="PART_ContentHost" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource PrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <!-- Tab stays inside the form: it must never reach the register screen underneath. -->
+    <Grid Background="{StaticResource OverlayBrush}" KeyboardNavigation.TabNavigation="Cycle">
+        <Border Style="{StaticResource OverlayCard}" Width="920">
+            <Grid>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel>
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" Text="Esc to cancel" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                            <TextBlock Text="SEND FEEDBACK" Style="{StaticResource Heading}" />
+                        </DockPanel>
+                        <TextBlock Text="Tell us what is not working, or what would make the POS better." Style="{StaticResource Muted}" FontSize="17"
+                                   TextWrapping="Wrap" Margin="0,8,0,0" />
+                    </StackPanel>
+
+                    <Grid Grid.Row="1" Margin="0,16,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="24" />
+                            <ColumnDefinition Width="300" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- ===== What it is about, and the message ===== -->
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="WHAT IS IT ABOUT?" Style="{StaticResource FormLabel}" Margin="0,0,0,4" />
+                            <UniformGrid DockPanel.Dock="Top" Columns="3" Margin="-4,0">
+                                <Button Content="A problem" Command="{Binding SetKindCommand}" CommandParameter="Problem">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource KindBase}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsProblem}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource PrimaryBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{StaticResource PrimaryDarkBrush}" />
+                                                    <Setter Property="Foreground" Value="White" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="An idea" Command="{Binding SetKindCommand}" CommandParameter="Idea">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource KindBase}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsIdea}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource PrimaryBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{StaticResource PrimaryDarkBrush}" />
+                                                    <Setter Property="Foreground" Value="White" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Something else" Command="{Binding SetKindCommand}" CommandParameter="Other">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource KindBase}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsOther}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource PrimaryBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{StaticResource PrimaryDarkBrush}" />
+                                                    <Setter Property="Foreground" Value="White" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                            </UniformGrid>
+
+                            <DockPanel DockPanel.Dock="Top" Margin="0,14,0,0">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" Style="{StaticResource FormHint}" Margin="0" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding MessageLabel}" Style="{StaticResource FormLabel}" />
+                            </DockPanel>
+                            <!-- How to answer the writer: both are required. (Declared before the message box so that
+                                 the box fills what is left; TabIndex keeps the order message, phone, e-mail.) -->
+                            <Grid DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="5*" />
+                                    <ColumnDefinition Width="14" />
+                                    <ColumnDefinition Width="8*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="YOUR PHONE NUMBER" Style="{StaticResource FormLabel}" />
+                                    <TextBox x:Name="PhoneInput" Style="{StaticResource FormBox}" TabIndex="1" MaxLength="{Binding MaxPhoneLength}"
+                                             Text="{Binding Phone, UpdateSourceTrigger=PropertyChanged}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="YOUR E-MAIL ADDRESS" Style="{StaticResource FormLabel}" />
+                                    <TextBox x:Name="EmailInput" Style="{StaticResource FormBox}" TabIndex="2" MaxLength="{Binding MaxEmailLength}"
+                                             Text="{Binding Email, UpdateSourceTrigger=PropertyChanged}" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource FormHint}"
+                                       Text="Enter starts a new line. To send from the keyboard, press Ctrl+Enter." />
+                            <TextBox x:Name="MessageInput" Style="{StaticResource MessageBox}" MinHeight="170" TabIndex="0" MaxLength="{Binding MaxMessageLength}"
+                                     Text="{Binding Message, UpdateSourceTrigger=PropertyChanged}" />
+                        </DockPanel>
+
+                        <!-- ===== What goes with it, what is still missing, and the buttons ===== -->
+                        <DockPanel Grid.Column="2">
+                            <StackPanel DockPanel.Dock="Bottom" Margin="-5,10,-5,-5">
+                                <Button Style="{StaticResource SuccessButton}" Margin="5" Height="70" Content="Send Feedback"
+                                        Command="{Binding SendCommand}" IsEnabled="{Binding CanSend}" />
+                                <Button Style="{StaticResource PosButton}" Margin="5" Content="Cancel" Command="{Binding CancelCommand}" />
+                            </StackPanel>
+
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource FormHint}" Margin="0"
+                                           Text="Your phone number and e-mail address are needed so that we can answer you." />
+                                <TextBlock Style="{StaticResource FormHint}" Margin="0,10,0,0" Text="{Binding SentWithText}" />
+
+                                <TextBlock Text="{Binding WaitingText}" Style="{StaticResource FormHint}" Margin="0,10,0,0"
+                                           Visibility="{Binding WaitingText, Converter={StaticResource NullToVisibility}}" />
+
+                                <TextBlock Text="{Binding MissingText}" Style="{StaticResource FormHint}" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextBrush}" Margin="0,12,0,0"
+                                           Visibility="{Binding MissingText, Converter={StaticResource NullToVisibility}}" />
+
+                                <TextBlock Text="{Binding ErrorMessage}" Style="{StaticResource ErrorText}" FontSize="15" TextAlignment="Left" Margin="0,12,0,0"
+                                           Visibility="{Binding ErrorMessage, Converter={StaticResource NullToVisibility}}" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Grid>
+                </Grid>
+
+                <!-- Veil while the feedback is being sent -->
+                <Border Background="#E6FFFFFF" CornerRadius="12" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="Sending your feedback…" Style="{StaticResource Heading}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

@@ -34,6 +34,12 @@
                                     <Setter TargetName="Item" Property="BorderBrush" Value="{StaticResource PrimaryBrush}" />
                                     <Setter TargetName="Item" Property="Background" Value="{StaticResource SelectionBrush}" />
                                 </DataTrigger>
+                                <!-- Eleven items take the room of ten: the menu must fit the smallest window. -->
+                                <DataTrigger Binding="{Binding DataContext.IsCompact, RelativeSource={RelativeSource AncestorType=views:MenuView}}" Value="True">
+                                    <Setter TargetName="Item" Property="MinHeight" Value="48" />
+                                    <Setter TargetName="Item" Property="Margin" Value="0,2" />
+                                    <Setter TargetName="Item" Property="Padding" Value="18,5" />
+                                </DataTrigger>
                             </DataTemplate.Triggers>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>

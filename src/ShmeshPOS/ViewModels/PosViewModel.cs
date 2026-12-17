@@ -26,6 +26,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
     private readonly IShiftService _shifts;
     private readonly IApplicationControl _app;
     private readonly ICardTerminalService? _cardTerminal;
+    private readonly IFeedbackService? _feedbackService;
     private readonly ILogger<PosViewModel> _logger;
     private readonly DispatcherTimer _clockTimer;
 
@@ -45,9 +46,11 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         IRegisterState registerState,
         IOptions<PosOptions> options,
         ILogger<PosViewModel> logger,
-        ICardTerminalService? cardTerminal = null)
+        ICardTerminalService? cardTerminal = null,
+        IFeedbackService? feedback = null)
     {
         _cardTerminal = cardTerminal;
+        _feedbackService = feedback;
         _products = products;
         _payments = payments;
         _sales = sales;
@@ -418,7 +421,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
     private void OpenMenu()
     {
         if (Payment is not null || QuantityEntry is not null || CustomerLookup is not null || HeldSales is not null || Returns is not null
-            || DiscountEntry is not null || Shift is not null) return;
+            || DiscountEntry is not null || Shift is not null || Feedback is not null) return;
 
         var items = new List<MenuItemViewModel>
         {
@@ -437,6 +440,9 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         };
         if (_session.HasPermission(Permission.ExitApplication))
             items.Add(new MenuItemViewModel("0", "Exit Shmesh POS", ExitAsync));
+        // For everyone who is logged in; not offered while this version has no address to send feedback to.
+        if (_feedbackService is { IsAvailable: true })
+            items.Add(new MenuItemViewModel("F", "Send Feedback", OpenFeedbackAsync));
 
         Menu.Open(items);
     }
@@ -451,6 +457,28 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
     private Task OpenAdministrationAsync()
     {
         AdministrationRequested?.Invoke(this, EventArgs.Empty);
+        return Task.CompletedTask;
+    }
+
+    // ---- Feedback -------------------------------------------------------------------------------
+
+    [ObservableProperty]
+    private FeedbackViewModel? _feedback;
+
+    private Task OpenFeedbackAsync()
+    {
+        if (Feedback is not null || _feedbackService is not { IsAvailable: true }) return Task.CompletedTask;
+
+        var form = new FeedbackViewModel(_feedbackService, _logger);
+        form.Closed += async (_, result) =>
+        {
+            Feedback = null;
+            // Null when the form was cancelled; otherwise what became of the feedback.
+            if (result is not null)
+                await _dialogs.ShowMessageAsync("Feedback", result);
+            FocusSearch();
+        };
+        Feedback = form;
         return Task.CompletedTask;
     }
 
@@ -816,6 +844,7 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
 
     public bool HandleKey(Key key, bool textInputFocused)
     {
+        if (Feedback is not null) return Feedback.HandleKey(key, textInputFocused);
         if (QuantityEntry is not null) return QuantityEntry.HandleKey(key, textInputFocused);
         if (DiscountEntry is not null) return DiscountEntry.HandleKey(key, textInputFocused);
         if (Shift is not null) return Shift.HandleKey(key, textInputFocused);

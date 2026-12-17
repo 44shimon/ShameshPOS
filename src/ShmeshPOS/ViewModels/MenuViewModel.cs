@@ -26,7 +26,11 @@ public partial class MenuViewModel : ObservableObject, IKeyboardHandler
     private bool _isOpen;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCompact))]
     private IReadOnlyList<MenuItemViewModel> _items = [];
+
+    /// <summary>With more than ten items the buttons are a little lower, so the menu is never taller than the smallest window.</summary>
+    public bool IsCompact => Items.Count > 10;
 
     private int _highlightIndex;
 
@@ -69,9 +73,11 @@ public partial class MenuViewModel : ObservableObject, IKeyboardHandler
                 return true;
         }
 
-        if (KeyInput.ToDigit(key) is { } digit)
+        // The number, or the letter, shown beside an item.
+        var shortcut = KeyInput.ToDigit(key) is { } digit ? digit.ToString() : key is >= Key.A and <= Key.Z ? key.ToString() : null;
+        if (shortcut is not null)
         {
-            var item = Items.FirstOrDefault(i => i.Shortcut == digit.ToString());
+            var item = Items.FirstOrDefault(i => i.Shortcut == shortcut);
             if (item is not null) ActivateCommand.Execute(item);
         }
         // The menu is modal: swallow everything else.

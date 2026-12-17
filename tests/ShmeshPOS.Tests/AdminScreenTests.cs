@@ -349,7 +349,67 @@ public class AdminScreenTests : PostgresTestBase
             ChangeLimit = true, LimitMode = 1, LimitText = "75.00", ChangeStatus = true,
         };
 
+        // Send Feedback (F3 menu): the form as it opens; filled in, with earlier feedback still waiting and a
+        // problem shown; and while it is being sent. And the menu with ten items and with eleven.
+        var feedbackEmptyVm = new FeedbackViewModel(new FakeFeedback(), NullLogger.Instance);
+        var feedbackFilledVm = new FeedbackViewModel(
+            new FakeFeedback
+            {
+                WaitingCount = 2,
+                Failure = new PosException("Feedback from this register is not getting through: 100 are still waiting to be sent.\n" +
+                                           "Check the internet connection and try again later."),
+            }, NullLogger.Instance)
+        {
+            Kind = FeedbackKind.Idea,
+            Message = "A button that prints the last receipt again would save us a lot of time.\n\nToday we look the sale up under Returns to do that.",
+            Phone = "718-555-0100",
+            Email = "leah@example.com",
+        };
+        await feedbackFilledVm.SendCommand.ExecuteAsync(null);
+        Assert.NotNull(feedbackFilledVm.ErrorMessage);
+        var feedbackSendingVm = new FeedbackViewModel(new FakeFeedback { Gate = new TaskCompletionSource() }, NullLogger.Instance)
+        {
+            Message = "On its way.", Phone = "718-555-0100", Email = "leah@example.com",
+        };
+        _ = feedbackSendingVm.SendCommand.ExecuteAsync(null);
+        Assert.True(feedbackSendingVm.IsBusy);
+
+        static MenuViewModel MenuWith(int count)
+        {
+            (string Shortcut, string Label)[] all =
+            [
+                ("1", "New Sale"), ("2", "Hold Sale"), ("3", "Retrieve Sale"), ("4", "Open Shift"), ("5", "Open Drawer"), ("6", "Returns"),
+                ("7", "Reports"), ("8", "Administration"), ("9", "Logout"), ("0", "Exit Shmesh POS"), ("F", "Send Feedback"),
+            ];
+            var menu = new MenuViewModel();
+            menu.Open([.. all.Take(count).Select(item => new MenuItemViewModel(item.Shortcut, item.Label, () => Task.CompletedTask))]);
+            return menu;
+        }
+        // The heights are read on the thread that draws the screens, each while the next screen is being made.
+        static double CardHeight(System.Windows.Controls.UserControl view) =>
+            ((FrameworkElement)((System.Windows.Controls.Panel)view.Content).Children[0]).ActualHeight;
+        Views.MenuView? menuTen = null, menuEleven = null;
+        Views.FeedbackView? feedbackFilled = null;
+        double menuTenHeight = 0, menuElevenHeight = 0, feedbackHeight = 0;
+
         var bindingErrors = RenderScreens(
+            ("menu-ten", () => menuTen = new Views.MenuView { DataContext = MenuWith(10) }),
+            ("menu-eleven", () =>
+            {
+                menuTenHeight = CardHeight(menuTen!);
+                return menuEleven = new Views.MenuView { DataContext = MenuWith(11) };
+            }),
+            ("feedback", () =>
+            {
+                menuElevenHeight = CardHeight(menuEleven!);
+                return new Views.FeedbackView { DataContext = feedbackEmptyVm };
+            }),
+            ("feedback-filled", () => feedbackFilled = new Views.FeedbackView { DataContext = feedbackFilledVm }),
+            ("feedback-sending", () =>
+            {
+                feedbackHeight = CardHeight(feedbackFilled!);
+                return new Views.FeedbackView { DataContext = feedbackSendingVm };
+            }),
             ("products", () => new ProductsAdminView { DataContext = products }),
             ("products-bulk", () => new BulkEditView { DataContext = freshProductBulk }),
             ("customers", () => new CustomersAdminView { DataContext = customers }),
@@ -362,6 +422,13 @@ public class AdminScreenTests : PostgresTestBase
             ("account-payment-card", () => new Views.CustomerLookupView { DataContext = lookupVm }),
             ("returns-card", () => new Views.ReturnsView { DataContext = returnsVm }));
         Assert.True(bindingErrors.Count == 0, string.Join("\n", bindingErrors));
+
+        // The smallest window the POS allows is 700 high, which leaves about 660 for a screen. The menu with its
+        // eleventh item (Send Feedback, for an administrator) is no taller than it always was with ten, and the
+        // feedback form fits even when it shows everything it can show.
+        Assert.InRange(menuTenHeight, 600, 680);
+        Assert.InRange(menuElevenHeight, 600, menuTenHeight);
+        Assert.InRange(feedbackHeight, 300, 650);
 
         // From the Settings screen: a line that has to be settled cannot just be marked as checked; the
         // administrator says that the money went back, which closes that charge too.

@@ -54,6 +54,9 @@
             <DataTemplate DataType="{x:Type vm:ShiftViewModel}">
                 <views:ShiftView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:FeedbackViewModel}">
+                <views:FeedbackView />
+            </DataTemplate>
             <DataTemplate DataType="{x:Type vm:DialogViewModel}">
                 <views:DialogView />
             </DataTemplate>

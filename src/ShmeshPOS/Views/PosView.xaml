@@ -340,5 +340,6 @@
         <ContentControl Grid.RowSpan="2" Content="{Binding Returns}" Focusable="False" />
         <ContentControl Grid.RowSpan="2" Content="{Binding DiscountEntry}" Focusable="False" />
         <ContentControl Grid.RowSpan="2" Content="{Binding Shift}" Focusable="False" />
+        <ContentControl Grid.RowSpan="2" Content="{Binding Feedback}" Focusable="False" />
     </Grid>
 </UserControl>
