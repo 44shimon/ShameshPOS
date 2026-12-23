@@ -71,8 +71,13 @@ public partial class FeedbackViewModel(IFeedbackService feedback, ILogger logger
         {
             var missing = new List<string>();
             if (Length == 0) missing.Add("your message");
-            if (!FeedbackService.IsPhone(Phone))
-                missing.Add(string.IsNullOrWhiteSpace(Phone) ? "your phone number" : "a complete phone number, with the area code");
+            switch (FeedbackService.CheckPhone(Phone))
+            {
+                case PhoneFault.Missing: missing.Add("your phone number"); break;
+                case PhoneFault.Incomplete: missing.Add("a complete phone number, with the area code"); break;
+                case PhoneFault.NotANumber: missing.Add("only the phone number, like 718-555-0100"); break;
+                case PhoneFault.NotReal: missing.Add("a real phone number (outside the US, start with + and the country code)"); break;
+            }
             if (!FeedbackService.IsEmail(Email))
                 missing.Add(string.IsNullOrWhiteSpace(Email) ? "your e-mail address" : "an e-mail address like name@example.com");
             return missing.Count == 0 ? null : "Still needed: " + string.Join("; ", missing) + ".";

@@ -46,6 +46,25 @@ public enum FeedbackKind
     Other,
 }
 
+/// <summary>What keeps a phone number from being accepted on the feedback form.</summary>
+public enum PhoneFault
+{
+    /// <summary>Nothing: it can be a real phone number.</summary>
+    None,
+
+    /// <summary>Nothing was entered.</summary>
+    Missing,
+
+    /// <summary>Too few digits: the area code (or the rest of the number) is not there yet.</summary>
+    Incomplete,
+
+    /// <summary>Something other than a phone number was entered, or words were written after it.</summary>
+    NotANumber,
+
+    /// <summary>Enough digits, but no telephone has this number (1212121212, 000-000-0000, 222-222-2222).</summary>
+    NotReal,
+}
+
 /// <summary>
 /// One feedback as it is kept on the register until it is sent, and as it is sent. Nothing about sales,
 /// customers or cards is part of it.
@@ -145,10 +164,18 @@ public partial class FeedbackService(
             throw new PosException($"The message is too long: {text.Length:N0} characters, and the most is {MaxMessageLength:N0}. Shorten it, or send it in two parts.");
         // Both are a must: feedback that cannot be answered is not taken.
         var number = Tidy(phone, keepLines: false);
-        if (number.Length == 0)
-            throw new PosException("Enter your phone number.");
-        if (!IsPhone(number))
-            throw new PosException("The phone number does not look complete. Enter it with the area code, for example 718-555-0100.");
+        switch (CheckPhone(number))
+        {
+            case PhoneFault.Missing:
+                throw new PosException("Enter your phone number.");
+            case PhoneFault.Incomplete:
+                throw new PosException("The phone number does not look complete. Enter it with the area code, for example 718-555-0100.");
+            case PhoneFault.NotANumber:
+                throw new PosException("Enter only the phone number, for example 718-555-0100. An extension can follow it, as in x12.");
+            case PhoneFault.NotReal:
+                throw new PosException("That phone number cannot be a real one. Enter the number you can be reached at, with the area code.\n" +
+                                       "For a number outside the US, start with + and the country code.");
+        }
         var address = Tidy(email, keepLines: false);
         if (address.Length == 0)
             throw new PosException("Enter your e-mail address.");
@@ -374,17 +401,64 @@ public partial class FeedbackService(
     /// <summary>The message as it is sent: trimmed, line breaks kept. Its length is what <see cref="MaxMessageLength"/> limits.</summary>
     public static string TidyMessage(string? message) => Tidy(message, keepLines: true);
 
+    /// <summary>A number that can be a real phone number. See <see cref="CheckPhone"/>.</summary>
+    public static bool IsPhone(string? phone) => CheckPhone(phone) == PhoneFault.None;
+
     /// <summary>
-    /// Can be a phone number: 7 to 15 digits, with nothing between them but the usual signs (spaces, + - ( ) .
-    /// and "x" or "ext" for an extension). Whether anyone answers there is not something the POS can know.
+    /// What is wrong with a phone number, if anything. Whether anyone answers there is not something the POS can
+    /// know; what it can tell is that a number is one no telephone has.
+    /// <list type="bullet">
+    /// <item>Only the number: digits with the usual signs between them (spaces - ( ) .), a + in front for
+    /// another country, and an extension after it (x12, ext. 12, #12).</item>
+    /// <item>Without a +, it is a US number (the North American plan, which Canada shares): ten digits, or
+    /// eleven that start with 1. The area code and the three digits after it each start with 2 to 9, the area
+    /// code is not one of the short service numbers (211 ... 911), and the ten digits are not one digit, or
+    /// one pair of digits, over and over.</item>
+    /// <item>With a +, it is a country code and number of 8 to 15 digits that does not start with 0; after +1
+    /// the US rules apply.</item>
+    /// </list>
     /// </summary>
-    public static bool IsPhone(string? phone)
+    public static PhoneFault CheckPhone(string? phone)
     {
         var number = Tidy(phone, keepLines: false);
-        if (number.Length == 0 || number.Length > MaxPhoneLength) return false;
-        var digits = number.Count(char.IsAsciiDigit);
-        return digits is >= 7 and <= 15 && number.All(c => char.IsAsciiDigit(c) || " +-().xXeEtT#".Contains(c));
+        if (number.Length == 0) return PhoneFault.Missing;
+        if (number.Length > MaxPhoneLength) return PhoneFault.NotANumber;
+        var shape = PhoneShape().Match(number);
+        if (!shape.Success) return PhoneFault.NotANumber;
+
+        var main = shape.Groups["number"].Value;
+        var digits = string.Concat(main.Where(char.IsAsciiDigit));
+        if (digits.Length == 0) return PhoneFault.NotANumber;
+
+        if (main[0] == '+')
+        {
+            var northAmerican = digits[0] == '1';
+            if (digits.Length < (northAmerican ? 11 : 8)) return PhoneFault.Incomplete;
+            if (digits.Length > 15 || digits[0] == '0' || digits.All(d => d == digits[0])) return PhoneFault.NotReal;
+            return !northAmerican || IsNorthAmerican(digits.AsSpan(1)) ? PhoneFault.None : PhoneFault.NotReal;
+        }
+
+        if (digits.Length < 10) return PhoneFault.Incomplete;
+        var ten = digits.Length == 11 && digits[0] == '1' ? digits.AsSpan(1) : digits.AsSpan();
+        return IsNorthAmerican(ten) ? PhoneFault.None : PhoneFault.NotReal;
     }
+
+    /// <summary>Ten digits that the North American numbering plan could give to a telephone.</summary>
+    private static bool IsNorthAmerican(ReadOnlySpan<char> digits)
+    {
+        if (digits.Length != 10) return false;
+        // An area code and an exchange never start with 0 or 1, and 211 ... 911 are services, not area codes.
+        if (digits[0] < '2' || digits[3] < '2') return false;
+        if (digits[1] == '1' && digits[2] == '1') return false;
+        // 2222222222 and 2323232323: what is typed to get past the form, not a number to call back.
+        for (var i = 2; i < digits.Length; i++)
+            if (digits[i] != digits[i - 2]) return true;
+        return false;
+    }
+
+    /// <summary>The number itself (a + only in front), then an extension if there is one.</summary>
+    [GeneratedRegex(@"^(?<number>\+?[0-9 \-().]+?) *(?:(?:x|ext\.?|#) *[0-9]{1,6})?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PhoneShape();
 
     /// <summary>Shaped like an e-mail address: something, @, and a name with a dot in it. No spaces.</summary>
     public static bool IsEmail(string? email)

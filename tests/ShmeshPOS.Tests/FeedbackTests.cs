@@ -353,6 +353,8 @@ public class FeedbackServiceTests : IDisposable
         // The phone number and the e-mail address are both a must: without them nothing is kept or sent.
         Assert.Contains("Enter your phone number", (await Assert.ThrowsAsync<PosException>(() => service.SubmitAsync(FeedbackKind.Idea, "fine", "  ", Email))).Message);
         Assert.Contains("does not look complete", (await Assert.ThrowsAsync<PosException>(() => service.SubmitAsync(FeedbackKind.Idea, "fine", "555-01", Email))).Message);
+        Assert.Contains("cannot be a real one", (await Assert.ThrowsAsync<PosException>(() => service.SubmitAsync(FeedbackKind.Idea, "fine", "1212121212", Email))).Message);
+        Assert.Contains("only the phone number", (await Assert.ThrowsAsync<PosException>(() => service.SubmitAsync(FeedbackKind.Idea, "fine", "call the store", Email))).Message);
         Assert.Contains("Enter your e-mail address", (await Assert.ThrowsAsync<PosException>(() => service.SubmitAsync(FeedbackKind.Idea, "fine", Phone, ""))).Message);
         Assert.Contains("does not look right", (await Assert.ThrowsAsync<PosException>(() => service.SubmitAsync(FeedbackKind.Idea, "fine", Phone, "leah at example.com"))).Message);
         Assert.Empty(web.Requests);
@@ -410,19 +412,78 @@ public class FeedbackServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("718-555-0100", true)]
-    [InlineData("(718) 555-0100", true)]
-    [InlineData("718.555.0100 x12", true)]
-    [InlineData("+972 50-555-0100", true)]
-    [InlineData("5550100", true)]
-    [InlineData("", false)]
-    [InlineData("   ", false)]
-    [InlineData("555-01", false)]                       // not a whole number
-    [InlineData("call the store", false)]
-    [InlineData("718-555-0100 ask for Leah", false)]    // the number only
-    [InlineData("1234567890123456", false)]             // no phone number is that long
-    public void A_phone_number_is_seven_to_fifteen_digits_with_the_usual_signs(string phone, bool accepted) =>
-        Assert.Equal(accepted, FeedbackService.IsPhone(phone));
+    [InlineData("718-555-0100", PhoneFault.None)]
+    [InlineData("(718) 555-0100", PhoneFault.None)]
+    [InlineData("  7185550100  ", PhoneFault.None)]
+    [InlineData("1-718-555-0100", PhoneFault.None)]              // with the 1 that is dialled first
+    [InlineData("+1 (646) 555-0100", PhoneFault.None)]
+    [InlineData("718.555.0100 x12", PhoneFault.None)]
+    [InlineData("718-555-0100 ext. 12", PhoneFault.None)]
+    [InlineData("718-555-0100 EXT 12", PhoneFault.None)]
+    [InlineData("718-555-0100 #12", PhoneFault.None)]
+    [InlineData("800-222-2222", PhoneFault.None)]                // many of one digit, and still a number someone can have
+    [InlineData("212-222-1212", PhoneFault.None)]
+    [InlineData("+972 50-555-0100", PhoneFault.None)]            // another country: + and the country code
+    [InlineData("+44 20 7946 0958", PhoneFault.None)]
+    [InlineData("", PhoneFault.Missing)]
+    [InlineData("   ", PhoneFault.Missing)]
+    [InlineData("555-01", PhoneFault.Incomplete)]                // not a whole number
+    [InlineData("5550100", PhoneFault.Incomplete)]               // no area code
+    [InlineData("718-555-010", PhoneFault.Incomplete)]
+    [InlineData("+1 718 555 010", PhoneFault.Incomplete)]
+    [InlineData("+972 50", PhoneFault.Incomplete)]
+    [InlineData("call the store", PhoneFault.NotANumber)]
+    [InlineData("718-555-0100 ask for Leah", PhoneFault.NotANumber)] // the number only
+    [InlineData("718-555-0100 x", PhoneFault.NotANumber)]        // an extension is digits
+    [InlineData("718+555+0100", PhoneFault.NotANumber)]          // a + belongs in front
+    [InlineData("( ) -", PhoneFault.NotANumber)]
+    [InlineData("718-555-0100 or 718-555-0101 or 9", PhoneFault.NotANumber)] // more than fits in the box
+    [InlineData("1212121212", PhoneFault.NotReal)]               // what was sent to show that the form took anything
+    [InlineData("121-212-1212", PhoneFault.NotReal)]
+    [InlineData("000-000-0000", PhoneFault.NotReal)]
+    [InlineData("123-456-7890", PhoneFault.NotReal)]             // no area code starts with 1
+    [InlineData("018-555-0100", PhoneFault.NotReal)]             // or with 0
+    [InlineData("718-155-0100", PhoneFault.NotReal)]             // and neither do the three digits after it
+    [InlineData("718-055-0100", PhoneFault.NotReal)]
+    [InlineData("911-555-0100", PhoneFault.NotReal)]             // 911 and 411 are services, not area codes
+    [InlineData("411-555-0100", PhoneFault.NotReal)]
+    [InlineData("222-222-2222", PhoneFault.NotReal)]             // one digit over and over
+    [InlineData("999 999 9999", PhoneFault.NotReal)]
+    [InlineData("232-323-2323", PhoneFault.NotReal)]             // one pair over and over
+    [InlineData("1-222-222-2222", PhoneFault.NotReal)]
+    [InlineData("+1 121 212 1212", PhoneFault.NotReal)]          // after +1 the same rules hold
+    [InlineData("+1 718 555 0100 0", PhoneFault.NotReal)]
+    [InlineData("050-555-0100", PhoneFault.NotReal)]             // a number of another country needs its + and country code
+    [InlineData("972505550100", PhoneFault.NotReal)]
+    [InlineData("2-718-555-0100", PhoneFault.NotReal)]           // eleven digits start with 1 or are not a US number
+    [InlineData("1234567890123456", PhoneFault.NotReal)]         // no phone number is that long
+    [InlineData("+0 718 555 0100", PhoneFault.NotReal)]          // no country code starts with 0
+    [InlineData("+999999999", PhoneFault.NotReal)]
+    [InlineData("+1234567890123456", PhoneFault.NotReal)]
+    public void A_phone_number_must_be_one_that_a_telephone_can_have(string phone, PhoneFault fault)
+    {
+        Assert.Equal(fault, FeedbackService.CheckPhone(phone));
+        Assert.Equal(fault == PhoneFault.None, FeedbackService.IsPhone(phone));
+    }
+
+    [Fact]
+    public void Every_number_the_plan_allows_is_accepted_however_it_is_written()
+    {
+        // The rule must never keep out a number someone really has: every area code and exchange that starts
+        // with 2 to 9 (other than the service codes as an area code) goes through, in each way of writing it.
+        for (var area = 200; area <= 999; area++)
+        {
+            for (var exchange = 200; exchange <= 999; exchange += 37)
+            {
+                var service = area % 100 == 11;
+                var expected = service ? PhoneFault.NotReal : PhoneFault.None;
+                Assert.Equal(expected, FeedbackService.CheckPhone($"{area}-{exchange}-0147"));
+                Assert.Equal(expected, FeedbackService.CheckPhone($"({area}) {exchange}-0147"));
+                Assert.Equal(expected, FeedbackService.CheckPhone($"1{area}{exchange}0147"));
+                Assert.Equal(expected, FeedbackService.CheckPhone($"+1 {area} {exchange} 0147 x9"));
+            }
+        }
+    }
 
     [Theory]
     [InlineData("leah@example.com", true)]
@@ -653,7 +714,7 @@ public class FeedbackSheetScriptTests : IDisposable
         (string Phone, string Email)[] accepted =
         [
             ("718-555-0100", "leah@example.com"), ("(718) 555-0100 x12", "l.k+pos@mail.example.co.il"), ("+972 50-555-0100", "a@b.co"),
-            ("5550100", "LEAH_K@EXAMPLE.ORG"), ("718.555.0100 ext 4", "leah-k@sub.domain.example"),
+            ("1-718-555-0100", "LEAH_K@EXAMPLE.ORG"), ("718.555.0100 ext 4", "leah-k@sub.domain.example"), ("7185550100 #4", "leah@example.com"),
         ];
 
         foreach (var (phone, email) in accepted)
@@ -670,10 +731,13 @@ public class FeedbackSheetScriptTests : IDisposable
         var pos = Pos(_sheet.AsWeb());
         const string message = "הקופה נתקעת כשסורקים שני מוצרים מהר.\nתודה!";
 
-        Assert.True(await pos.SubmitAsync(FeedbackKind.Problem, message, "050-555-0100", "moshe@example.co.il"));
+        // A number of another country is written with its + and country code; the POS takes it for a US number otherwise.
+        Assert.Contains("outside the US", (await Assert.ThrowsAsync<PosException>(
+            () => pos.SubmitAsync(FeedbackKind.Problem, message, "050-555-0100", "moshe@example.co.il"))).Message);
+        Assert.True(await pos.SubmitAsync(FeedbackKind.Problem, message, "+972 50-555-0100", "moshe@example.co.il"));
 
         Assert.Equal(message, _sheet.Rows[1][6]);
-        Assert.Equal("050-555-0100", _sheet.Rows[1][7]); // the leading zero is still there
+        Assert.Equal("'+972 50-555-0100", _sheet.Rows[1][7]); // the apostrophe keeps the + from starting a formula
         Assert.Equal("moshe@example.co.il", _sheet.Rows[1][8]);
     }
 
@@ -869,6 +933,13 @@ public class FeedbackScreenTests
         form.Phone = "555-01";
         Assert.False(form.CanSend);
         Assert.Equal("Still needed: a complete phone number, with the area code; your e-mail address.", form.MissingText);
+        // Ten digits are not enough: a number no telephone has, or words beside the number, keep the button grey too.
+        form.Phone = "1212121212";
+        Assert.False(form.CanSend);
+        Assert.Equal("Still needed: a real phone number (outside the US, start with + and the country code); your e-mail address.", form.MissingText);
+        form.Phone = "718-555-0100 mornings";
+        Assert.False(form.CanSend);
+        Assert.Equal("Still needed: only the phone number, like 718-555-0100; your e-mail address.", form.MissingText);
         form.Phone = "718-555-0100";
         Assert.False(form.CanSend);
         form.Email = "leah@example";

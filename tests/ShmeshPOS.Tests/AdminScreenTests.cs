@@ -367,6 +367,25 @@ public class AdminScreenTests : PostgresTestBase
         };
         await feedbackFilledVm.SendCommand.ExecuteAsync(null);
         Assert.NotNull(feedbackFilledVm.ErrorMessage);
+        // The most the side of the form ever says at once: earlier feedback waiting, the longest list of what is
+        // still needed (a phone number no telephone has, a half-typed e-mail address), and a problem from before.
+        var feedbackEverythingVm = new FeedbackViewModel(
+            new FakeFeedback
+            {
+                WaitingCount = 2,
+                Failure = new PosException("Feedback from this register is not getting through: 100 are still waiting to be sent.\n" +
+                                           "Check the internet connection and try again later."),
+            }, NullLogger.Instance)
+        {
+            Message = "x", Phone = "718-555-0100", Email = "leah@example.com",
+        };
+        await feedbackEverythingVm.SendCommand.ExecuteAsync(null);
+        feedbackEverythingVm.Message = "";
+        feedbackEverythingVm.Phone = "1212121212";
+        feedbackEverythingVm.Email = "leah@example";
+        Assert.NotNull(feedbackEverythingVm.ErrorMessage);
+        Assert.Equal("Still needed: your message; a real phone number (outside the US, start with + and the country code); " +
+                     "an e-mail address like name@example.com.", feedbackEverythingVm.MissingText);
         var feedbackSendingVm = new FeedbackViewModel(new FakeFeedback { Gate = new TaskCompletionSource() }, NullLogger.Instance)
         {
             Message = "On its way.", Phone = "718-555-0100", Email = "leah@example.com",
@@ -389,8 +408,8 @@ public class AdminScreenTests : PostgresTestBase
         static double CardHeight(System.Windows.Controls.UserControl view) =>
             ((FrameworkElement)((System.Windows.Controls.Panel)view.Content).Children[0]).ActualHeight;
         Views.MenuView? menuTen = null, menuEleven = null;
-        Views.FeedbackView? feedbackFilled = null;
-        double menuTenHeight = 0, menuElevenHeight = 0, feedbackHeight = 0;
+        Views.FeedbackView? feedbackFilled = null, feedbackEverything = null;
+        double menuTenHeight = 0, menuElevenHeight = 0, feedbackHeight = 0, feedbackEverythingHeight = 0;
 
         var bindingErrors = RenderScreens(
             ("menu-ten", () => menuTen = new Views.MenuView { DataContext = MenuWith(10) }),
@@ -405,9 +424,14 @@ public class AdminScreenTests : PostgresTestBase
                 return new Views.FeedbackView { DataContext = feedbackEmptyVm };
             }),
             ("feedback-filled", () => feedbackFilled = new Views.FeedbackView { DataContext = feedbackFilledVm }),
-            ("feedback-sending", () =>
+            ("feedback-everything", () =>
             {
                 feedbackHeight = CardHeight(feedbackFilled!);
+                return feedbackEverything = new Views.FeedbackView { DataContext = feedbackEverythingVm };
+            }),
+            ("feedback-sending", () =>
+            {
+                feedbackEverythingHeight = CardHeight(feedbackEverything!);
                 return new Views.FeedbackView { DataContext = feedbackSendingVm };
             }),
             ("products", () => new ProductsAdminView { DataContext = products }),
@@ -429,6 +453,7 @@ public class AdminScreenTests : PostgresTestBase
         Assert.InRange(menuTenHeight, 600, 680);
         Assert.InRange(menuElevenHeight, 600, menuTenHeight);
         Assert.InRange(feedbackHeight, 300, 650);
+        Assert.InRange(feedbackEverythingHeight, 300, 650);
 
         // From the Settings screen: a line that has to be settled cannot just be marked as checked; the
         // administrator says that the money went back, which closes that charge too.

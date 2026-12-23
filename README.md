@@ -400,6 +400,14 @@ to 2,000 characters), give a phone number and an e-mail address, and press **Sen
 The phone number and the e-mail address are both required, so that every feedback can be answered: the
 button stays grey, and the form says what is still needed, until the message and both of them are filled in.
 
+The phone number has to be one that a telephone can have (since 0.5.1). It is taken as a US number: ten
+digits with the area code (a 1 in front is fine), where the area code and the three digits after it each start
+with 2 to 9, the area code is not a service number such as 411 or 911, and the ten digits are not one digit or
+one pair of digits repeated. So `1212121212`, `000-000-0000`, `123-456-7890` and `222-222-2222` are not
+accepted, and neither is a number with words beside it. An extension can follow the number (`x12`, `ext. 12`,
+`#12`). A number in another country is written with `+` and the country code (`+972 50-555-0100`). The POS
+cannot know whether the number is really the writer's; it only keeps out the ones that cannot be anyone's.
+
 - **What is sent:** the message, its kind, the phone number, the e-mail address, the store's name (the first line of the receipt
   heading, or `Pos:StoreName`), the register's name, the user's name, the POS version and when it was written.
   Nothing about sales, customers or cards is sent, and the words are not written to the log.
@@ -556,4 +564,5 @@ Phase 6 added hold/retrieve, returns and refunds, and the cash drawer. Phase 7 a
 float and closing cash count, discounts, split payments, and stock tracking.
 Version 0.4.0 added the Cardknox card terminal. Version 0.4.1 added Cardknox's payment screen for registers
 without a terminal (typed cards and USB swipers). Version 0.5.0 added Send Feedback, which collects what the
-people at the registers write in a Google Sheet.
+people at the registers write in a Google Sheet. Version 0.5.1 made the feedback form take only a phone number
+that a telephone can have.
