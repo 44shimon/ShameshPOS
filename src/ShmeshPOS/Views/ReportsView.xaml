@@ -392,12 +392,18 @@
                         </DockPanel>
                     </Border>
 
-                    <!-- Receipt preview + reprint -->
+                    <!-- Receipt preview, the sale's customer, and reprint -->
                     <DockPanel Grid.Column="2">
-                        <Button DockPanel.Dock="Bottom" Style="{StaticResource PrimaryButton}" Margin="0,12,0,0" Command="{Binding ReprintCommand}"
+                        <Button DockPanel.Dock="Bottom" Style="{StaticResource PrimaryButton}" Margin="0,8,0,0" Command="{Binding ReprintCommand}"
                                 IsEnabled="{Binding HasSelectedSale}">
                             <TextBlock Text="Reprint Receipt" />
                         </Button>
+                        <Button x:Name="CustomerButton" DockPanel.Dock="Bottom" Style="{StaticResource PosButton}" Margin="0,12,0,0"
+                                Command="{Binding ChooseCustomerCommand}" IsEnabled="{Binding CanSetCustomer}">
+                            <TextBlock Text="{Binding CustomerButtonText}" />
+                        </Button>
+                        <TextBlock DockPanel.Dock="Bottom" Text="{Binding CustomerNote}" Style="{StaticResource FormHint}" Margin="0,10,0,0"
+                                   Visibility="{Binding CustomerNote, Converter={StaticResource NullToVisibility}}" />
                         <Border Background="White" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" Padding="16,14">
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
                                 <StackPanel HorizontalAlignment="Left">
@@ -510,5 +516,8 @@
                 </Border>
             </Grid>
         </DockPanel>
+
+        <!-- The customer search, over the whole screen, while a customer is chosen for a sale -->
+        <ContentControl Grid.RowSpan="2" Content="{Binding CustomerPicker}" Focusable="False" />
     </Grid>
 </UserControl>

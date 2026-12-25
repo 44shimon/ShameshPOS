@@ -79,14 +79,14 @@ public class AdminScreenTests : PostgresTestBase
         }
     }
 
-    private sealed class NoPrinter : IReceiptPrinter
+    internal sealed class NoPrinter : IReceiptPrinter
     {
         public IReadOnlyList<string> InstalledPrinters() => ["EPSON TM-T20III Receipt"];
         public void Print(IReadOnlyList<string> lines, string? printerName, string jobName, byte[]? logo = null) { }
         public void OpenDrawer(string printerName) { }
     }
 
-    private static async Task WaitForAsync(Func<bool> condition)
+    internal static async Task WaitForAsync(Func<bool> condition)
     {
         for (var i = 0; i < 200 && !condition(); i++) await Task.Delay(50);
         Assert.True(condition(), "The screen did not finish updating in time.");
@@ -325,6 +325,27 @@ public class AdminScreenTests : PostgresTestBase
         returnsVm.SelectMethodCommand.Execute(returnsVm.Methods.Single(m => m.Method.Id == cardMethod.Id));
         returnsVm.ReturnAllCommand.Execute(null);
         Assert.Contains("goes back to Visa ••1111", returnsVm.CardNote);
+
+        // Reports, Sales tab: a sale without a customer offers Add Customer; and the customer search open over it.
+        ReportsViewModel Reports()
+        {
+            var reportService = new ReportService(DbFactory, Session, TimeProvider.System);
+            return new ReportsViewModel(reportService,
+                new ReceiptService(reportService, refundService, settings, new NoPrinter(), Session, options, TimeProvider.System, NullLogger<ReceiptService>.Instance),
+                new ShiftService(DbFactory, Session, options, TimeProvider.System, NullLogger<ShiftService>.Instance),
+                Session, saleService, customerService, options, NullLogger<ReportsViewModel>.Instance);
+        }
+        var reportsVm = Reports();
+        await reportsVm.InitializeAsync();
+        reportsVm.ShowTabCommand.Execute("Sales");
+        await reportsVm.SelectSaleCommand.ExecuteAsync(reportsVm.Sales.Single(r => r.Sale.ReceiptNumber == cardSale.ReceiptNumber));
+        Assert.True(reportsVm.CanSetCustomer);
+        Assert.Equal("Add Customer", reportsVm.CustomerButtonText);
+        var reportsPickingVm = Reports();
+        await reportsPickingVm.InitializeAsync();
+        reportsPickingVm.ShowTabCommand.Execute("Sales");
+        await reportsPickingVm.ChooseCustomerCommand.ExecuteAsync(null);
+        Assert.NotEmpty(reportsPickingVm.CustomerPicker!.Results);
         Assert.False(settingsVm.CanUpdateNow);
         await settingsVm.CheckForUpdatesCommand.ExecuteAsync(null);
         Assert.Equal("Version 0.4.0 is available (88 MB).", settingsVm.UpdateStatus);
@@ -444,7 +465,9 @@ public class AdminScreenTests : PostgresTestBase
             ("payment-card-screen", () => new Views.PaymentView { DataContext = paymentOnScreenVm }),
             ("payment-card-screen-waiting", () => new Views.PaymentView { DataContext = paymentWaitingVm }),
             ("account-payment-card", () => new Views.CustomerLookupView { DataContext = lookupVm }),
-            ("returns-card", () => new Views.ReturnsView { DataContext = returnsVm }));
+            ("returns-card", () => new Views.ReturnsView { DataContext = returnsVm }),
+            ("reports-sales", () => new Views.ReportsView { DataContext = reportsVm }),
+            ("reports-choose-customer", () => new Views.ReportsView { DataContext = reportsPickingVm }));
         Assert.True(bindingErrors.Count == 0, string.Join("\n", bindingErrors));
 
         // The smallest window the POS allows is 700 high, which leaves about 660 for a screen. The menu with its

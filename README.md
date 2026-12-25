@@ -265,6 +265,17 @@ path; `.05` does the same for a refund or take-back of that amount). Receipts sa
   report**, shown as it will print; **Print Report** sends it to the receipt printer.
 - **Sales:** every sale in the period with time, cashier, customer and payment; click one to see its receipt
   and **Reprint Receipt**.
+- **Add Customer** (since 0.5.2): a sale that was rung up without a customer can be given one afterwards. Click
+  the sale, press **Add Customer**, find the customer by name, account number or phone, and press **Choose**.
+  The sale's row and its receipt show the customer at once, and a reprint names them.
+  - Only who the sale was made to changes. Nothing is charged, no account balance moves, and the sale's
+    amounts and payments stay as they were: the sale remains paid the way it was paid.
+  - A sale that has a customer shows **Change Customer** instead, for a customer picked by mistake.
+  - A sale that was charged to an account, or refunded to one, keeps its customer: that account's history
+    points at the sale. The button is grey and the reason is written above it.
+  - Once a sale has a customer, a return of it can be refunded to that customer's account (Returns), the same
+    as for a customer added at the register.
+  - Every change is written to the log with the receipt number, the customer and the user.
 - **Shifts:** every shift opened in the period, per register, with float, expected and counted cash and
   over/short (short in red). Click one to see its report and **Print Shift Report**. An open shift shows its
   figures so far.
@@ -565,4 +576,4 @@ float and closing cash count, discounts, split payments, and stock tracking.
 Version 0.4.0 added the Cardknox card terminal. Version 0.4.1 added Cardknox's payment screen for registers
 without a terminal (typed cards and USB swipers). Version 0.5.0 added Send Feedback, which collects what the
 people at the registers write in a Google Sheet. Version 0.5.1 made the feedback form take only a phone number
-that a telephone can have.
+that a telephone can have. Version 0.5.2 added Add Customer in Reports, which gives a finished sale its customer.

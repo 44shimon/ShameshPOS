@@ -47,8 +47,13 @@ public sealed record SalesSummary(
     public decimal ExpectedCash => CashSales + CashAccountPayments - CashRefunds;
 }
 
+/// <param name="OnAnAccount">
+/// The sale was charged to its customer's account, or refunded to it: that account's history points at the sale,
+/// so its customer cannot be changed (see <see cref="ISaleService.SetCustomerAsync"/>).
+/// </param>
 public sealed record SaleListItem(
-    long Id, string ReceiptNumber, DateTime Time, string Cashier, string? Customer, decimal Total, string PaidBy, string Terminal);
+    long Id, string ReceiptNumber, DateTime Time, string Cashier, string? Customer, decimal Total, string PaidBy, string Terminal,
+    bool OnAnAccount = false);
 
 /// <param name="LineTotal">Quantity × unit price, as printed on the item line.</param>
 /// <param name="Discount">Taken off this line, printed underneath it (as a positive amount).</param>
@@ -205,11 +210,12 @@ public class ReportService(IDbContextFactory<PosDbContext> dbFactory, ISessionSe
             {
                 s.Id, s.ReceiptNumber, s.CreatedAt, Cashier = s.Cashier!.DisplayName, Customer = s.Customer!.Name,
                 s.Total, s.TerminalName, Methods = s.Payments.Select(p => p.PaymentMethod!.Name).ToList(),
+                OnAnAccount = db.CustomerTransactions.Any(t => t.SaleId == s.Id || (t.Refund != null && t.Refund.OriginalSaleId == s.Id)),
             })
             .ToListAsync(cancellationToken);
 
         return rows.Select(r => new SaleListItem(r.Id, r.ReceiptNumber, ToLocal(r.CreatedAt), r.Cashier, r.Customer, r.Total,
-            string.Join(", ", r.Methods.Distinct()), r.TerminalName)).ToList();
+            string.Join(", ", r.Methods.Distinct()), r.TerminalName, r.OnAnAccount)).ToList();
     }
 
     public async Task<ReceiptData> GetReceiptAsync(long saleId, CancellationToken cancellationToken = default)

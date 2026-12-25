@@ -49,8 +49,10 @@
                                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                                     <Button Content="Take Payment" Style="{StaticResource PosButton}" FontSize="15" MinHeight="46" Margin="0,0,8,0"
                                                             Command="{Binding DataContext.StartPaymentCommand, RelativeSource={RelativeSource AncestorType=views:CustomerLookupView}}"
-                                                            CommandParameter="{Binding}" />
-                                                    <Button Content="Add to Sale" Style="{StaticResource PrimaryButton}" FontSize="15" MinHeight="46"
+                                                            CommandParameter="{Binding}"
+                                                            Visibility="{Binding DataContext.CanTakePayment, RelativeSource={RelativeSource AncestorType=views:CustomerLookupView}, Converter={StaticResource BoolToVisibility}}" />
+                                                    <Button Style="{StaticResource PrimaryButton}" FontSize="15" MinHeight="46" MinWidth="110"
+                                                            Content="{Binding DataContext.ChooseText, RelativeSource={RelativeSource AncestorType=views:CustomerLookupView}}"
                                                             Command="{Binding DataContext.ChooseCommand, RelativeSource={RelativeSource AncestorType=views:CustomerLookupView}}"
                                                             CommandParameter="{Binding}" />
                                                 </StackPanel>

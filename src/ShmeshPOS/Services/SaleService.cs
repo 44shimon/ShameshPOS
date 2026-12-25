@@ -39,6 +39,10 @@ public sealed record CompletedSale(
     public bool TookCash => ChangeGiven is not null;
 }
 
+/// <summary>The customer a finished sale was given afterwards.</summary>
+/// <param name="PreviousCustomerName">The customer the sale had until now, or null when it had none.</param>
+public sealed record SaleCustomerChange(long SaleId, string ReceiptNumber, int CustomerId, string CustomerName, string? PreviousCustomerName);
+
 public interface ISaleService
 {
     /// <summary>
@@ -46,6 +50,14 @@ public interface ISaleService
     /// Either everything is saved or nothing is. Throws <see cref="PosException"/> with a cashier-safe message on failure.
     /// </summary>
     Task<CompletedSale> CompleteSaleAsync(CompleteSaleRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Puts a customer on a sale that is already finished (from Reports), or replaces the one it has. Only who the
+    /// sale was made to changes: nothing is charged, no balance moves, and the sale's amounts stay as they are.
+    /// A sale that was charged to an account, or refunded to one, keeps its customer: that account's history
+    /// points at the sale. Throws <see cref="PosException"/> when it cannot be done.
+    /// </summary>
+    Task<SaleCustomerChange> SetCustomerAsync(long saleId, int customerId, CancellationToken cancellationToken = default);
 }
 
 public class SaleService(
@@ -205,6 +217,61 @@ public class SaleService(
             // The transaction was disposed without commit, so PostgreSQL has rolled everything back.
             logger.LogError(ex, "Sale failed and was rolled back (cashier {CashierId}, total {Total})", cashier.Id, totals.Total);
             throw new PosException("Unable to complete the sale.\nPlease try again.", ex);
+        }
+    }
+
+    public async Task<SaleCustomerChange> SetCustomerAsync(long saleId, int customerId, CancellationToken cancellationToken = default)
+    {
+        var user = session.CurrentUser ?? throw new PosException("Please log in first.");
+        // Done from Reports, with the customer found the way the register finds one.
+        if (!session.HasPermission(Permission.ViewReports) || !session.HasPermission(Permission.UseCustomerAccounts))
+            throw new PosException("You are not allowed to change the customer of a finished sale.");
+
+        try
+        {
+            await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            // The same lock a refund takes, so that a refund to an account and this change never cross.
+            var sale = (await db.Sales.FromSqlInterpolated($"SELECT * FROM sales WHERE id = {saleId} FOR UPDATE")
+                    .ToListAsync(cancellationToken))
+                .SingleOrDefault(s => s.Status == SaleStatus.Completed)
+                ?? throw new PosException("That sale could not be found.");
+
+            var customer = await db.Customers.FirstOrDefaultAsync(c => c.Id == customerId, cancellationToken)
+                ?? throw new PosException("That customer account no longer exists.");
+            if (sale.CustomerId == customer.Id)
+                throw new PosException($"{customer.Name} is already the customer of receipt {sale.ReceiptNumber}.");
+            if (!customer.IsActive)
+                throw new PosException($"{customer.Name}'s account is closed.");
+
+            string? previousName = null;
+            var previousCustomerId = sale.CustomerId;
+            if (previousCustomerId is { } previousId)
+            {
+                previousName = await db.Customers.Where(c => c.Id == previousId).Select(c => c.Name).FirstOrDefaultAsync(cancellationToken);
+                // An account's history names the sale it charged (or the refund it was credited with). Moving the
+                // sale to someone else would leave that history, and the balance, pointing at another customer's sale.
+                var onAnAccount = await db.CustomerTransactions.AnyAsync(
+                    t => t.SaleId == sale.Id || (t.Refund != null && t.Refund.OriginalSaleId == sale.Id), cancellationToken);
+                if (onAnAccount)
+                    throw new PosException(
+                        $"Receipt {sale.ReceiptNumber} was charged or refunded to {previousName ?? "a customer"}'s account, so its customer cannot be changed.");
+            }
+
+            sale.CustomerId = customer.Id;
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            logger.LogInformation(
+                "Sale {ReceiptNumber}: customer set to {CustomerId} ({AccountNumber}) by user {UserId} on {Terminal}; the customer before: {PreviousCustomerId}",
+                sale.ReceiptNumber, customer.Id, customer.AccountNumber, user.Id, options.Value.TerminalName, previousCustomerId?.ToString() ?? "none");
+            return new SaleCustomerChange(sale.Id, sale.ReceiptNumber, customer.Id, customer.Name, previousName);
+        }
+        catch (Exception ex) when (ex is not PosException and not OperationCanceledException)
+        {
+            logger.LogError(ex, "Setting the customer of sale {SaleId} failed and was rolled back", saleId);
+            throw new PosException("Unable to change the customer of this sale.\nPlease try again.", ex);
         }
     }
 

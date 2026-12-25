@@ -18,21 +18,23 @@ public partial class CustomerResultViewModel(CustomerAccount account) : Observab
 }
 
 /// <summary>
-/// F4 overlay: find a customer to attach to the sale, or take a payment towards their account.
+/// F4 overlay: find a customer to attach to the sale, or take a payment towards their account. Reports opens it
+/// without a payment service, to choose the customer of a finished sale: then it only finds and chooses.
 /// </summary>
 public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandler
 {
     private readonly ICustomerService _customers;
-    private readonly IPaymentService _payments;
+    private readonly IPaymentService? _payments;
     private readonly ILogger _logger;
     private readonly ICardTerminalService? _cardTerminal;
     private CancellationTokenSource? _searchCts;
     private CancellationTokenSource? _cardCancel;
     private readonly bool _cardOnScreen;
 
+    /// <param name="payments">Null when a customer is only chosen here and no account payment can be taken.</param>
     /// <param name="cardTerminal">Given when card payments on this register go through the card terminal.</param>
     /// <param name="cardOnScreen">There is no terminal: the card is typed or swiped on Cardknox's payment screen.</param>
-    public CustomerLookupViewModel(ICustomerService customers, IPaymentService payments, ILogger logger,
+    public CustomerLookupViewModel(ICustomerService customers, IPaymentService? payments, ILogger logger,
         ICardTerminalService? cardTerminal = null, bool cardOnScreen = false)
     {
         _customers = customers;
@@ -41,6 +43,12 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
         _cardTerminal = cardTerminal;
         _cardOnScreen = cardOnScreen && cardTerminal is not null;
     }
+
+    /// <summary>An account payment can be taken from here (at the register), not only a customer chosen.</summary>
+    public bool CanTakePayment => _payments is not null;
+
+    /// <summary>What the button that chooses a customer says.</summary>
+    public string ChooseText { get; init; } = "Add to Sale";
 
     // ---- Search ----------------------------------------------------------------------------
 
@@ -108,16 +116,19 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
 
     public async Task InitializeAsync()
     {
-        try
+        if (_payments is not null)
         {
-            var methods = await _payments.GetPaymentMethodsAsync();
-            PaymentMethods = methods.Where(m => m.Kind != PaymentKind.Account)
-                .Select(m => new PaymentMethodOptionViewModel(m)).ToList();
-            OnPropertyChanged(nameof(PaymentMethods));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Could not load payment methods for account payments");
+            try
+            {
+                var methods = await _payments.GetPaymentMethodsAsync();
+                PaymentMethods = methods.Where(m => m.Kind != PaymentKind.Account)
+                    .Select(m => new PaymentMethodOptionViewModel(m)).ToList();
+                OnPropertyChanged(nameof(PaymentMethods));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Could not load payment methods for account payments");
+            }
         }
         await SearchAsync("", CancellationToken.None);
     }
@@ -187,7 +198,7 @@ public partial class CustomerLookupViewModel : ObservableObject, IKeyboardHandle
     [RelayCommand]
     private void StartPayment(CustomerResultViewModel? result)
     {
-        if (result is null) return;
+        if (result is null || !CanTakePayment) return;
         PayingCustomer = result.Account;
         PaymentAmountText = "";
         ErrorMessage = null;

@@ -138,6 +138,16 @@ internal sealed class FakeSales : ISaleService
         Requests.Add(request);
         return Task.FromResult(new CompletedSale(1, "R-1", 5.50m, "Credit Card", null));
     }
+
+    public List<(long SaleId, int CustomerId)> CustomersSet { get; } = [];
+    public PosException? SetCustomerFailure { get; set; }
+
+    public Task<SaleCustomerChange> SetCustomerAsync(long saleId, int customerId, CancellationToken cancellationToken = default)
+    {
+        if (SetCustomerFailure is not null) throw SetCustomerFailure;
+        CustomersSet.Add((saleId, customerId));
+        return Task.FromResult(new SaleCustomerChange(saleId, "R-" + saleId, customerId, "Customer " + customerId, null));
+    }
 }
 
 // ---- Settings, key and receipt (no database, no terminal) ----------------------------------------

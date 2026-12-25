@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ShmeshPOS.Infrastructure;
+using ShmeshPOS.Security;
 using ShmeshPOS.Services;
 
 namespace ShmeshPOS.ViewModels;
@@ -30,6 +31,7 @@ public partial class ShiftRowViewModel(ShiftListItem shift) : ObservableObject
 /// <summary>
 /// Reports (F3 → Reports): totals for a period (the end-of-day report when the period is one day),
 /// the list of sales with receipt preview and reprint, and each register's shifts with their drawer counts.
+/// A sale in the list can be given a customer afterwards (Add Customer).
 /// </summary>
 public partial class ReportsViewModel : ObservableObject, IKeyboardHandler
 {
@@ -37,15 +39,19 @@ public partial class ReportsViewModel : ObservableObject, IKeyboardHandler
     private readonly IReceiptService _receipts;
     private readonly IShiftService _shiftService;
     private readonly ISessionService _session;
+    private readonly ISaleService _saleService;
+    private readonly ICustomerService _customers;
     private readonly ILogger<ReportsViewModel> _logger;
 
     public ReportsViewModel(IReportService reports, IReceiptService receipts, IShiftService shifts, ISessionService session,
-        IOptions<PosOptions> options, ILogger<ReportsViewModel> logger)
+        ISaleService sales, ICustomerService customers, IOptions<PosOptions> options, ILogger<ReportsViewModel> logger)
     {
         _reports = reports;
         _receipts = receipts;
         _shiftService = shifts;
         _session = session;
+        _saleService = sales;
+        _customers = customers;
         _logger = logger;
         StoreName = options.Value.StoreName;
         _fromDate = DateTime.Today;
@@ -72,10 +78,30 @@ public partial class ReportsViewModel : ObservableObject, IKeyboardHandler
 
     [ObservableProperty] private IReadOnlyList<SaleRowViewModel> _sales = [];
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasSelectedSale))]
+    [NotifyPropertyChangedFor(nameof(HasSelectedSale), nameof(CanSetCustomer), nameof(CustomerButtonText), nameof(CustomerNote))]
     private SaleRowViewModel? _selectedSale;
 
     public bool HasSelectedSale => SelectedSale is not null;
+
+    // ---- The customer of a finished sale ----------------------------------------------------
+
+    /// <summary>The customer search, open over the screen while a customer is being chosen for the selected sale.</summary>
+    [ObservableProperty]
+    private CustomerLookupViewModel? _customerPicker;
+
+    /// <summary>
+    /// The selected sale can be given a customer, or another one. Not when it was charged or refunded to an
+    /// account: that account's history points at the sale.
+    /// </summary>
+    public bool CanSetCustomer =>
+        SelectedSale is { Sale.OnAnAccount: false } && _session.HasPermission(Permission.UseCustomerAccounts);
+
+    public string CustomerButtonText => SelectedSale?.Sale.Customer is null ? "Add Customer" : "Change Customer";
+
+    /// <summary>Why the customer of the selected sale cannot be changed, or null when it can.</summary>
+    public string? CustomerNote => SelectedSale is { Sale.OnAnAccount: true } row
+        ? $"This sale was charged or refunded to {row.Sale.Customer ?? "a customer"}'s account, so its customer cannot be changed."
+        : null;
     [ObservableProperty] private IReadOnlyList<string> _receiptLines = [];
 
     /// <summary>The store's receipt picture (PNG bytes), shown above the receipt preview as it prints.</summary>
@@ -252,6 +278,58 @@ public partial class ReportsViewModel : ObservableObject, IKeyboardHandler
         await RunPrintAsync(() => _receipts.PrintSaleAsync(SelectedSale.Sale.Id), $"Receipt {SelectedSale.Sale.ReceiptNumber} sent to the printer.");
     }
 
+    /// <summary>Opens the customer search to choose who the selected sale was made to.</summary>
+    [RelayCommand]
+    private async Task ChooseCustomerAsync()
+    {
+        if (!CanSetCustomer || IsBusy || CustomerPicker is not null || SelectedSale is not { } row) return;
+        ErrorMessage = null;
+        StatusMessage = null;
+
+        // No payment service: here a customer is only chosen, no account payment is taken.
+        var picker = new CustomerLookupViewModel(_customers, null, _logger) { ChooseText = "Choose" };
+        picker.Closed += (_, _) => CustomerPicker = null;
+        picker.CustomerChosen += async (_, account) =>
+        {
+            CustomerPicker = null;
+            await SetCustomerAsync(row, account);
+        };
+        CustomerPicker = picker;
+        await picker.InitializeAsync();
+    }
+
+    private async Task SetCustomerAsync(SaleRowViewModel row, CustomerAccount account)
+    {
+        IsBusy = true;
+        ErrorMessage = null;
+        StatusMessage = null;
+        try
+        {
+            var change = await _saleService.SetCustomerAsync(row.Sale.Id, account.Id);
+
+            // The row now names the customer, and the receipt is read again: it prints the customer too.
+            var updated = new SaleRowViewModel(row.Sale with { Customer = change.CustomerName });
+            Sales = Sales.Select(r => r == row ? updated : r).ToList();
+            if (SelectedSale == row) await SelectSaleAsync(updated);
+            StatusMessage = change.PreviousCustomerName is { } before
+                ? $"Receipt {change.ReceiptNumber}: customer changed from {before} to {change.CustomerName}."
+                : $"Receipt {change.ReceiptNumber}: {change.CustomerName} added as the customer.";
+        }
+        catch (PosException ex)
+        {
+            ErrorMessage = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Setting the customer of sale {SaleId} failed", row.Sale.Id);
+            ErrorMessage = "Unable to change the customer of this sale. Please try again.";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     private async Task RunPrintAsync(Func<Task> print, string done)
     {
         IsBusy = true;
@@ -282,6 +360,9 @@ public partial class ReportsViewModel : ObservableObject, IKeyboardHandler
 
     public bool HandleKey(Key key, bool textInputFocused)
     {
+        // While a customer is being chosen the keys are the search's: Esc closes it, not Reports.
+        if (CustomerPicker is { } picker) return picker.HandleKey(key, textInputFocused);
+
         if (key == Key.Escape)
         {
             Back();
