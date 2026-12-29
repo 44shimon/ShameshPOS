@@ -3,11 +3,11 @@
 The POS has a **Send Feedback** form (F3 → F). What people write there is collected in one Google Sheet.
 `Code.gs` in this folder is the small script that sits behind that sheet and adds one row for each feedback.
 
-Since version 0.5.3 the same script also keeps the list of stores: each store's server sends its
+Since version 0.5.3 the same script also keeps the list of stores: one computer of each store sends its
 registration (the store's details and the computer's machine ID) to the same address, and the script keeps
 one row for each machine in a second tab named **Registrations**.
 
-Column A of both tabs is a tick box named **Delete**: tick it and that whole row is deleted (see
+Column A of both tabs is a tick box named **Delete**: tick it twice and that whole row is deleted (see
 [Deleting a row](#deleting-a-row)).
 
 > **If the script behind your sheet is an older one**, replace it, in this order:
@@ -73,7 +73,7 @@ are the same: a *web app*, run as *you*, open to *anyone*.
 
 | Column | What it is |
 |---|---|
-| Delete | A tick box. Ticking it deletes this row |
+| Delete | A tick box. Ticking it twice deletes this row |
 | Received | When the row reached the sheet |
 | Store | The first line of the store's receipt heading (or `Pos:StoreName`) |
 | Register | The register's name |
@@ -96,7 +96,7 @@ and a machine that is there has its row brought up to date.
 
 | Column | What it is |
 |---|---|
-| Delete | A tick box. Ticking it deletes this row |
+| Delete | A tick box. Ticking it twice deletes this row |
 | First registered | When this machine was first added. Never changed afterwards |
 | Last seen | The last time this machine sent its registration: after every start of the POS on it, and when the store's details were changed |
 | Machine ID | The computer's ID, like `3F9A-17C2-0B4D-99E1-A2C3-5D7F`. It is how the sheet knows a machine it already has |
@@ -105,14 +105,14 @@ and a machine that is there has its row brought up to date.
 | Phone | The store's phone number |
 | E-mail | The store's e-mail address |
 | Contact | The person to contact |
-| Computer | The Windows name of the store's server |
+| Computer | The Windows name of the computer that registered the store |
 | Register | The register name given to the POS on that computer |
 | Version | The POS version running there when it was last seen |
 | Windows | Its Windows version |
 | Made from | Which criteria the machine ID was made from: W (Windows' identifier), F (firmware identifier), B (motherboard serial number), D (system disk serial number). R means none could be read and the ID is a made-up one kept on that computer |
 | Times seen | How many times this machine has sent its registration |
 
-A store that replaces its server, or installs Windows afresh, appears as a new row with a new machine ID and
+A store that replaces the computer that registered it, or installs Windows afresh there, appears as a new row with a new machine ID and
 the same store details; the old row simply stops being seen. You can sort and filter, and add your own columns
 to the right of *Times seen* (for example *Notes*). Keep the first fifteen columns, their order and the tab's
 name as they are. Sorting is safe: the script finds a machine by its ID, not by its row.
@@ -120,18 +120,24 @@ name as they are. Sorting is safe: the script finds a machine by its ID, not by 
 ## Deleting a row
 
 Google Sheets has no buttons inside cells, so the button is a tick box: column A, **Delete**, in both tabs.
+It is pressed twice, so that one stray click never deletes anything.
 
-- **Tick the box** of a row. The sheet asks *Delete this row?* and names the row and its store. **Yes** deletes
-  the whole row; **No** leaves it, and the box is unticked again either way.
+- **Tick the box** of a row. The box unticks itself and a note in the corner of the sheet says which row is
+  about to go, with its store's name.
+- **Tick the same box again within 30 seconds.** The whole row is deleted, and the note says so.
+- Waiting longer, or ticking another row's box in between, starts over: nothing is deleted.
 - The script cannot bring a row back. The sheet's own **File → Version history** can.
 - **Deleting a machine does not stop its POS.** The sheet decides nothing about a POS. A computer that still
   runs the POS is added again, as a new machine, the next time its POS starts. Deleting is for test rows and for
   machines that are gone.
 - A deleted feedback is gone: the register that sent it no longer has it.
-- Only a single click on one box counts. Pasting over the column, or ticking a box in a tab of your own, deletes
+- Only a click on one box counts. Pasting over the column, or ticking a box in a tab of your own, deletes
   nothing. Anyone you gave edit rights to the sheet can delete rows this way, as they could by hand.
-- If Google does not show the question (it gives the script up to 30 seconds, and some ways of opening a sheet
-  have no window for it), either nothing happens and you tick again, or the row is deleted without the question.
+- If a tick could not delete the row, the note says why (for example, the sheet was busy with a POS at that
+  moment); tick twice again.
+- A change to this part of the script works as soon as the script is **saved**; it does not need a new
+  deployment. (A Yes/No question was tried first. Google stops a script that waits for an answer while a cell
+  is being edited, with "Error resuming script execution", so the second tick is the question.)
 
 ## Good to know
 

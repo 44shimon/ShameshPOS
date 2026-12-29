@@ -78,7 +78,7 @@ Alternatively omit `Password` from the connection string and use a PostgreSQL
 | `Feedback:RetryMinutes` | `15` | How often feedback that could not be sent is tried again |
 | `Registration:Url` | built in | Where the store's registration is sent: the same web address as the feedback sheet. `""` turns registration off on this computer: nothing is asked and nothing is sent |
 | `Registration:RetryMinutes` | `30` | How often a registration that has not reached the sheet is tried again, and changed store details are looked for |
-| `Registration:Server` | *(not set)* | `true` or `false` to say outright whether this computer is the store's server. Not set: it is when the database is on this computer |
+| `Registration:Server` | *(not set)* | Not set: the store is registered by whichever of its computers starts first, and the database remembers which. `true`: this computer takes the registration over (after that computer was replaced). `false`: this computer never asks for the store's details and never sends them |
 
 Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs are never logged.
 
@@ -441,13 +441,22 @@ cannot know whether the number is really the writer's; it only keeps out the one
 
 Every store that runs Shmesh POS tells the makers whose store it is, once.
 
-- **When it is asked.** The first time version 0.5.3 or later starts on the store's **server** (the computer
-  that holds the database), the POS shows **Register this store** before the login screen and asks for the
-  store's name, address, phone number, e-mail address and a person to contact. All five are needed, the phone
-  number and e-mail address are checked the same way as on the feedback form, and the form says what is still
-  missing. There is no way past the screen into the POS without filling it in; **Exit** closes the POS, which
-  asks again the next time it starts. Computers installed as *Register only* never ask: they read the store's
-  details from the database.
+- **When it is asked.** A store is registered once, and its database remembers it. While the database has no
+  store details, the POS shows **Register this store** before the login screen, on whichever of the store's
+  computers starts first, and asks for the store's name, address, phone number, e-mail address and a person to
+  contact. All five are needed, the phone number and e-mail address are checked the same way as on the
+  feedback form, and the form says what is still missing. There is no way past the screen into the POS without
+  filling it in; **Exit** closes the POS, which asks again the next time it starts. Once the details are in
+  the database no computer of the store asks again: they all read them from there. (Version 0.5.3 asked only
+  on the computer that holds the database, so a store whose database is on a computer without the POS was
+  never asked.) When a store is updated, **update its main computer first**, so that the form comes up there
+  and not in front of a cashier.
+- **Which computer registers.** The first computer that sends the registration is put on record in the
+  database (`registration.machine` in the store settings), and it alone sends from then on, so the sheet has
+  one row for the store. In an ordinary store that is the main computer, which is set up first. If that
+  computer is replaced, set `Registration:Server` to `true` in the new one's
+  `%ProgramData%\ShmeshPOS\appsettings.json`: it takes the registration over, and the sheet gets a row for the
+  new machine. A store registered by version 0.5.3 stays with the computer the sheet confirmed.
 - **Where the details are used.** They are kept once, in the database, for every register. The store's name is
   what the window title, the login screen, the sale screen and the reports show. A receipt heading the store
   has not written itself is made from the name, address and phone number (a heading saved in Settings stays
@@ -459,19 +468,20 @@ Every store that runs Shmesh POS tells the makers whose store it is, once.
   from a combination of criteria: the identifier Windows gave the installation, the identifier in the
   computer's firmware, the motherboard's serial number and the serial number of the system disk. Only the
   fingerprint leaves the computer; the serial numbers themselves are never sent, logged or stored. Reinstalling
-  the POS gives the same ID. One replaced part (a new disk, say) or one value Windows will not give on some day
-  does not change it. Windows installed afresh, or another computer, is a new machine. A computer that gives
+  the POS gives the same ID. One replaced part (a new disk, or a new motherboard, which holds two of the four)
+  or values Windows will not give on some day do not change it. Two parts replaced at once, Windows installed
+  afresh, or another computer, is a new machine. A computer that gives
   none of the four (some virtual machines) gets a made-up ID kept in `%ProgramData%\ShmeshPOS\machine-id.json`.
 - **What is sent, and where.** The store's details, the machine ID and which criteria it was made from, the
   computer's name, the register's name, the Windows version and the POS version go to the **Registrations**
   tab of the same Google Sheet that collects feedback (see [`scripts\feedback-sheet`](scripts/feedback-sheet/README.md)).
   Nothing about sales, customers, users or cards is sent. The sheet compares the machine ID with the ones it
   has: a machine it does not know gets a new row, and a machine it knows has its row brought up to date. The
-  server sends once after every start (so the sheet shows the version in use and when the machine was last
-  seen) and again when the details were changed.
+  registering computer sends once after every start (so the sheet shows the version in use and when the
+  machine was last seen) and again when the details were changed, on any register.
 - **It never stops a sale.** No answer from the sheet locks or unlocks anything. Without internet, or while
-  the sheet's script does not take registrations yet, the details are saved and the POS opens; the server
-  sends them again half a minute after each start and then every 30 minutes until the sheet has them.
+  the sheet's script does not take registrations yet, the details are saved and the POS opens; the registering
+  computer sends them again half a minute after each start and then every 30 minutes until the sheet has them.
 
 ## Customer accounts
 

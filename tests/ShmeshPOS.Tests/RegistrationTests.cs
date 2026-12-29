@@ -43,7 +43,6 @@ internal sealed class CountingApp : IApplicationControl
 internal sealed class FakeStoreRegistration : IStoreRegistrationService
 {
     public bool IsAvailable { get; set; } = true;
-    public bool IsServer { get; set; } = true;
     public string MachineId { get; set; } = FixedMachine.DefaultId;
     public StoreInfo? Current { get; set; }
     public event EventHandler? Changed { add { } remove { } }
@@ -60,7 +59,7 @@ internal sealed class FakeStoreRegistration : IStoreRegistrationService
     public int Sends;
 
     public Task<StoreInfo?> RefreshAsync(CancellationToken cancellationToken = default) => Task.FromResult(Current);
-    public Task<bool> NeedsRegistrationAsync(CancellationToken cancellationToken = default) => Task.FromResult(IsAvailable && IsServer && Current is null);
+    public Task<bool> NeedsRegistrationAsync(CancellationToken cancellationToken = default) => Task.FromResult(IsAvailable && Current is null);
     public StoreInfo Suggested() => SuggestedDetails;
 
     public async Task<StoreInfo> SaveAsync(StoreInfo details, CancellationToken cancellationToken = default)
@@ -155,6 +154,58 @@ public class MachineIdentityTests : IDisposable
     }
 
     [Fact]
+    public void A_new_motherboard_is_one_replaced_part_although_two_of_the_criteria_are_kept_on_it()
+    {
+        var first = Id(Computer);
+        var newBoard = Computer with { Firmware = "11112222333344445555666677778888", Board = "PF2XK9QT" };
+
+        Assert.Equal(first, Id(newBoard));
+        // The computer is measured from what it is now: a new disk some time later is again one part.
+        Assert.Equal(first, Id(newBoard with { Disk = "WD-WX41A49H2137" }));
+    }
+
+    [Fact]
+    public void Two_parts_replaced_at_once_is_another_computer()
+    {
+        var first = Id(Computer);
+
+        // A new Windows on a new disk; and, from there, a new motherboard with a new disk.
+        var second = Id(Computer with { Windows = "0b9e2d44-5a17-4c08-9f3e-6d21a7c8e915", Disk = "WD-WX41A49H2137" });
+        Assert.NotEqual(first.Value, second.Value);
+        var third = Id(Computer with { Windows = "0b9e2d44-5a17-4c08-9f3e-6d21a7c8e915", Firmware = "11112222333344445555666677778888", Disk = "S5GXNF0R911204" });
+        Assert.NotEqual(second.Value, third.Value);
+    }
+
+    [Fact]
+    public void A_computer_that_gives_only_two_criteria_keeps_its_id_through_one_replaced_part_too()
+    {
+        // A cheap register: the maker never filled in the board's serial number or the firmware identifier.
+        var register = Computer with { Firmware = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", Board = "Default string" };
+        var first = Id(register);
+        Assert.Equal("WD", first.Basis);
+
+        Assert.Equal(first, Id(register with { Disk = "" }));                  // Windows would not say today
+        Assert.Equal(first, Id(register with { Disk = "WD-WX41A49H2137" }));   // the disk was replaced
+        Assert.Equal(first, Id(register with { Disk = "WD-WX41A49H2137" }));
+
+        // Both of them changed: nothing is left that says it is the same computer.
+        Assert.NotEqual(first.Value, Id(register with { Windows = "0b9e2d44-5a17-4c08-9f3e-6d21a7c8e915", Disk = "S5GXNF0R911204" }).Value);
+    }
+
+    [Fact]
+    public void A_start_on_which_nothing_can_be_read_does_not_cost_the_computer_its_id()
+    {
+        var first = Id(Computer);
+
+        Assert.Equal(first, Id(new MachineCriteria("", "", "", "")));
+        Assert.Equal(first, new MachineIdentity(new FakeCriteria(Computer) { Fails = true }, StateFile, NullLogger<MachineIdentity>.Instance).Get());
+        // And the day after it is still measured against the computer itself: a copy elsewhere is not it.
+        Assert.Equal(first, Id(Computer));
+        var other = new MachineCriteria("0b9e2d44-5a17-4c08-9f3e-6d21a7c8e915", "11112222333344445555666677778888", "PF2XK9QT", "S5GXNF0R911204");
+        Assert.NotEqual(first.Value, Id(other).Value);
+    }
+
+    [Fact]
     public void A_copy_of_the_POS_folder_on_another_computer_does_not_carry_the_id_along()
     {
         var first = Id(Computer);
@@ -195,6 +246,18 @@ public class MachineIdentityTests : IDisposable
         var blocked = Path.Combine(_folder, "blocked");
         File.WriteAllText(blocked, "x");
         Assert.Equal(first, Id(Computer, Path.Combine(blocked, "machine-id.json")));
+
+        // What another Windows account left half-written is not in the way of this one ...
+        Directory.CreateDirectory(StateFile + ".partial");
+        File.Delete(StateFile);
+        Assert.Equal(first, Id(Computer));
+        Assert.True(File.Exists(StateFile));
+
+        // ... and a file that cannot be replaced (here: a folder of that name) leaves nothing of ours behind.
+        var taken = Path.Combine(_folder, "taken", "machine-id.json");
+        Directory.CreateDirectory(taken);
+        Assert.Equal(first, Id(Computer, taken));
+        Assert.Equal([taken], Directory.GetFileSystemEntries(Path.GetDirectoryName(taken)!));
     }
 
     [Theory]
@@ -280,22 +343,20 @@ public class StoreDetailsTests
         Assert.Empty((SampleStore.Details with { Phone = "+44 20 7946 0958" }).Missing()); // a store outside North America
     }
 
-    [Theory]
-    [InlineData("Host=localhost;Port=5432;Database=shmesh_pos;Username=shmesh_pos", true)]
-    [InlineData("Host=127.0.0.1;Database=shmesh_pos", true)]
-    [InlineData("Host=::1;Database=shmesh_pos", true)]
-    [InlineData("Host=LOCALHOST:5433;Database=shmesh_pos", true)]
-    [InlineData("Database=shmesh_pos", true)]
-    [InlineData("Host=192.0.2.15;Database=shmesh_pos", false)]
-    [InlineData("Host=backoffice-pc;Database=shmesh_pos", false)]
-    [InlineData("Host=pos-server.store.example;Port=5432;Database=shmesh_pos", false)]
-    [InlineData("this is not a connection string", false)]
-    public void The_computer_that_holds_the_database_is_the_stores_server(string connection, bool server) =>
-        Assert.Equal(server, StoreRegistrationService.IsDatabaseOnThisComputer(connection));
-
     [Fact]
-    public void This_computers_own_name_is_this_computer() =>
-        Assert.True(StoreRegistrationService.IsDatabaseOnThisComputer($"Host={Environment.MachineName.ToLowerInvariant()};Database=shmesh_pos"));
+    public void The_store_belongs_to_the_computer_on_record_and_without_a_record_to_the_one_the_sheet_confirmed()
+    {
+        const string me = FixedMachine.DefaultId, other = "A1B2-C3D4-E5F6-0718-293A-4B5C";
+
+        Assert.True(StoreKeys.IsRegistrar(me.ToLowerInvariant(), [], me));
+        Assert.False(StoreKeys.IsRegistrar(other, [StoreKeys.Sent(me)], me));
+        // A store that version 0.5.3 registered has no record: the sheet's confirmation says which computer it was.
+        Assert.True(StoreKeys.IsRegistrar(null, [StoreKeys.Sent(me)], me));
+        Assert.False(StoreKeys.IsRegistrar(null, [StoreKeys.Sent(other)], me));
+        // Nobody's yet: the first to send.
+        Assert.True(StoreKeys.IsRegistrar(null, [], me));
+        Assert.True(StoreKeys.IsRegistrar("", [], me));
+    }
 }
 
 // ---- Registering: the database and the sheet --------------------------------------------------------
@@ -315,17 +376,30 @@ public class StoreRegistrationTests : PostgresTestBase
         return session;
     }
 
+    private const string RegisterMachine = "0E11-22F3-4A5B-6C7D-8E9F-A0B1";
+    private const string OtherMachine = "A1B2-C3D4-E5F6-0718-293A-4B5C";
+
+    /// <summary>
+    /// The POS on one computer of the store: its main computer, or with <paramref name="server"/> false another
+    /// register. <paramref name="role"/> is what Registration:Server says in that computer's settings file.
+    /// </summary>
     private StoreRegistrationService Service(HttpMessageHandler web, bool server = true, string url = SampleStore.Address, ISessionService? session = null,
-        IOptions<PosOptions>? pos = null, IMachineIdentity? machine = null) =>
-        new(new HttpClient(web), DbFactory, session ?? Session, machine ?? new FixedMachine(),
-            pos ?? Options.Create(new PosOptions { TerminalName = "FRONT-1" }), Options.Create(new RegistrationOptions { Url = url }), _clock,
-            NullLogger<StoreRegistrationService>.Instance, server);
+        IOptions<PosOptions>? pos = null, IMachineIdentity? machine = null, bool? role = null) =>
+        new(new HttpClient(web), DbFactory, session ?? Session, machine ?? (server ? new FixedMachine() : new FixedMachine(RegisterMachine, "WD")),
+            pos ?? Options.Create(new PosOptions { TerminalName = "FRONT-1" }), Options.Create(new RegistrationOptions { Url = url, Server = role }), _clock,
+            NullLogger<StoreRegistrationService>.Instance);
+
+    private async Task<string?> RegistrarAsync()
+    {
+        await using var db = DbFactory.CreateDbContext();
+        return await db.StoreSettings.AsNoTracking().Where(s => s.Key == StoreKeys.Registrar).Select(s => s.Value).FirstOrDefaultAsync();
+    }
 
     private static Dictionary<string, string> Body((HttpMethod Method, Uri Address, string Body) request) =>
         JsonSerializer.Deserialize<Dictionary<string, string>>(request.Body)!;
 
     [PostgresFact]
-    public async Task The_server_asks_once_and_then_every_register_uses_what_was_registered()
+    public async Task The_first_computer_asks_once_and_then_every_register_uses_what_was_registered()
     {
         var web = new FakeWeb(_ => FakeWeb.Answer(Registered));
         var pos = Options.Create(new PosOptions { StoreName = "Hilltop Grocery", TerminalName = "SERVER" });
@@ -333,10 +407,12 @@ public class StoreRegistrationTests : PostgresTestBase
         var changes = 0;
         server.Changed += (_, _) => changes++;
 
-        // Only the store's server asks, and only where registration is on.
-        Assert.True(server.IsAvailable && server.IsServer);
+        // A store without details is asked for them, on whichever of its computers starts: unless registration
+        // is off there, or that computer was told to leave it to the others.
+        Assert.True(server.IsAvailable);
         Assert.True(await server.NeedsRegistrationAsync());
-        Assert.False(await Service(web, server: false, session: Nobody).NeedsRegistrationAsync());
+        Assert.True(await Service(web, server: false, session: Nobody).NeedsRegistrationAsync());
+        Assert.False(await Service(web, server: false, session: Nobody, role: false).NeedsRegistrationAsync());
         var off = Service(web, url: "", session: Nobody);
         Assert.False(off.IsAvailable);
         Assert.False(await off.NeedsRegistrationAsync());
@@ -348,19 +424,20 @@ public class StoreRegistrationTests : PostgresTestBase
         Assert.Null(await server.RefreshAsync());
         Assert.Equal("Hilltop Grocery", pos.Value.StoreName); // nothing registered: the settings file's name stays
 
-        // Nothing is saved until everything is there, and never from a register that is not the server.
+        // Nothing is saved until everything is there, and never from a computer that was told to stay out of it.
         var incomplete = await Assert.ThrowsAsync<PosException>(() => server.SaveAsync(SampleStore.Details with { Phone = "", Contact = "" }));
         Assert.Contains("the store's phone number; the name of the person to contact", incomplete.Message);
-        await Assert.ThrowsAsync<PosException>(() => Service(web, server: false, session: Nobody).SaveAsync(SampleStore.Details));
+        await Assert.ThrowsAsync<PosException>(() => Service(web, server: false, session: Nobody, role: false).SaveAsync(SampleStore.Details));
         Assert.True(await server.NeedsRegistrationAsync());
 
-        // On the server it is saved before anyone has logged in: that is how a new store starts.
+        // It is saved before anyone has logged in: that is how a new store starts.
         var saved = await server.SaveAsync(SampleStore.Details with { Name = "  Corner Canteen  " });
         Assert.Equal(SampleStore.Details, saved);
         Assert.Equal(SampleStore.Details, server.Current);
         Assert.Equal(1, changes);
         Assert.Equal("Corner Canteen", pos.Value.StoreName); // what every screen and report shows from here on
         Assert.False(await server.NeedsRegistrationAsync());
+        Assert.False(await Service(web, server: false, session: Nobody).NeedsRegistrationAsync()); // the database has them: nobody is asked again
         Assert.Empty(web.Requests); // saving sends nothing by itself
 
         // After that it is a setting like any other: not without logging in, not for a cashier.
@@ -426,7 +503,13 @@ public class StoreRegistrationTests : PostgresTestBase
         Assert.Equal(RegistrationSend.AlreadyRegistered, await server.SendAsync());
         Assert.Equal(2, web.Requests.Count);
 
-        // The details were changed on another register: the server notices and sends them.
+        // The database remembers which computer registered the store; another register sees that it is registered.
+        Assert.Equal(FixedMachine.DefaultId, await RegistrarAsync());
+        var elsewhere = await Service(web, server: false).GetStatusAsync();
+        Assert.Equal((false, false, (await server.GetStatusAsync()).ConfirmedUtc), (elsewhere.SentFromHere, elsewhere.UpToDate, elsewhere.ConfirmedUtc));
+        Assert.NotNull(elsewhere.ConfirmedUtc);
+
+        // The details were changed on another register: the computer that registered notices and sends them.
         await Service(web, server: false).SaveAsync(SampleStore.Details with { Phone = "718-555-0199" });
         Assert.False((await server.GetStatusAsync()).UpToDate);
         Assert.Equal(RegistrationSend.AlreadyRegistered, await server.SendAsync(onlyWhenChanged: true));
@@ -434,10 +517,87 @@ public class StoreRegistrationTests : PostgresTestBase
         Assert.Equal(FixedMachine.DefaultId, Body(web.Requests[^1])["machine"]);
         Assert.True((await server.GetStatusAsync()).UpToDate);
 
-        // A register that is not the server never sends, and neither does a computer where registration is off.
+        // The store's other computers never send, and neither does a computer where registration is off.
         Assert.Equal(RegistrationSend.NothingToSend, await Service(web, server: false).SendAsync());
         Assert.Equal(RegistrationSend.NothingToSend, await Service(web, url: "").SendAsync());
         Assert.Equal(3, web.Requests.Count);
+        Assert.Equal(FixedMachine.DefaultId, await RegistrarAsync());
+    }
+
+    [PostgresFact]
+    public async Task A_store_is_registered_once_by_whichever_computer_is_first_and_the_database_remembers_which()
+    {
+        var web = new FakeWeb(_ => FakeWeb.Answer(Registered));
+        // A store whose database is on a computer without the POS: every computer is "a register".
+        var front = Service(web, server: false, session: Nobody);
+        var back = Service(web, session: Nobody, machine: new FixedMachine(OtherMachine, "WD"));
+        Assert.True(await front.NeedsRegistrationAsync());
+        Assert.True(await back.NeedsRegistrationAsync());
+
+        await front.SaveAsync(SampleStore.Details);
+        Assert.Null(await RegistrarAsync()); // nobody's until it is sent from somewhere
+        Assert.Equal(RegistrationSend.Registered, await front.SendAsync());
+        Assert.Equal(RegisterMachine, await RegistrarAsync());
+
+        // The second computer is not asked, sends nothing, and cannot make the store its own.
+        Assert.False(await back.NeedsRegistrationAsync());
+        Assert.Equal(SampleStore.Details, back.Current);
+        Assert.Equal(RegistrationSend.NothingToSend, await back.SendAsync());
+        Assert.Equal(RegistrationSend.NothingToSend, await back.SendAsync(onlyWhenChanged: true));
+        Assert.Equal(RegisterMachine, await RegistrarAsync());
+        Assert.Equal(RegisterMachine, Body(Assert.Single(web.Requests))["machine"]);
+        Assert.False((await back.GetStatusAsync()).SentFromHere);
+        Assert.True((await front.GetStatusAsync()).SentFromHere);
+
+        // A computer that was told to stay out of it does nothing even in a store that is nobody's yet.
+        await using (var db = DbFactory.CreateDbContext())
+        {
+            db.StoreSettings.RemoveRange(await db.StoreSettings.Where(s => s.Key.StartsWith("registration.")).ToListAsync());
+            await db.SaveChangesAsync();
+        }
+        var quiet = Service(web, session: Nobody, machine: new FixedMachine(OtherMachine, "WD"), role: false);
+        Assert.Equal(RegistrationSend.NothingToSend, await quiet.SendAsync());
+        Assert.False((await quiet.GetStatusAsync()).SentFromHere);
+        Assert.Null(await RegistrarAsync());
+
+        // Details that were saved but never sent from anywhere (in Settings, say): the first computer to send has the store.
+        Assert.Equal(RegistrationSend.Registered, await back.SendAsync(onlyWhenChanged: true));
+        Assert.Equal(OtherMachine, await RegistrarAsync());
+        Assert.Equal(RegistrationSend.NothingToSend, await front.SendAsync());
+
+        // The registering computer was replaced: Registration:Server = true on the new one takes the store over.
+        var replacement = Service(web, server: false, session: Nobody, role: true);
+        Assert.Equal(RegistrationSend.Registered, await replacement.SendAsync(onlyWhenChanged: true));
+        Assert.Equal(RegisterMachine, await RegistrarAsync());
+        Assert.Equal(RegistrationSend.NothingToSend, await back.SendAsync());
+    }
+
+    [PostgresFact]
+    public async Task A_store_that_version_0_5_3_registered_stays_with_the_computer_the_sheet_confirmed()
+    {
+        var web = new FakeWeb(_ => FakeWeb.Answer(Registered));
+        var server = Service(web);
+        await server.SaveAsync(SampleStore.Details);
+        Assert.Equal(RegistrationSend.Registered, await server.SendAsync());
+        // As 0.5.3 left it: the details and the sheet's confirmation, and no record of which computer registered.
+        await using (var db = DbFactory.CreateDbContext())
+        {
+            db.StoreSettings.Remove(await db.StoreSettings.SingleAsync(s => s.Key == StoreKeys.Registrar));
+            await db.SaveChangesAsync();
+        }
+
+        // A register that is updated first neither asks nor takes the store.
+        var register = Service(web, server: false, session: Nobody);
+        Assert.False(await register.NeedsRegistrationAsync());
+        Assert.Equal(RegistrationSend.NothingToSend, await register.SendAsync());
+        Assert.False((await register.GetStatusAsync()).SentFromHere);
+        Assert.Null(await RegistrarAsync());
+
+        // The computer that registered it is put on record when it starts, without sending what the sheet has.
+        Assert.True((await server.GetStatusAsync()).SentFromHere);
+        Assert.Equal(RegistrationSend.NothingToSend, await Service(web).SendAsync(onlyWhenChanged: true));
+        Assert.Equal(FixedMachine.DefaultId, await RegistrarAsync());
+        Assert.Single(web.Requests);
     }
 
     [PostgresFact]
@@ -500,11 +660,11 @@ public class StoreRegistrationTests : PostgresTestBase
         Assert.Equal(first[0], rows[1][0]); // when it first registered stays
         Assert.Equal((FixedMachine.DefaultId, "Corner Canteen & Bakery", "bakery@example.com", "3"), (rows[1][2], rows[1][3], rows[1][6], rows[1][13]));
 
-        // Another computer (the store replaced its server) is another row.
-        var replacement = Service(sheet.AsWeb(), machine: new FixedMachine("A1B2-C3D4-E5F6-0718-293A-4B5C", "WD"));
+        // Another computer (the store replaced the one that registered, and said so in its settings file) is another row.
+        var replacement = Service(sheet.AsWeb(), machine: new FixedMachine(OtherMachine, "WD"), role: true);
         Assert.Equal(RegistrationSend.Registered, await replacement.SendAsync());
         Assert.Equal(RegistrationSend.NothingToSend, await replacement.SendAsync(onlyWhenChanged: true));
-        Assert.Equal(RegistrationSend.NothingToSend, await server.SendAsync(onlyWhenChanged: true)); // each machine keeps its own state
+        Assert.Equal(RegistrationSend.NothingToSend, await server.SendAsync()); // the store is no longer the old computer's to send
         rows = sheet.Registrations;
         Assert.Equal(3, rows.Length);
         Assert.Equal(("A1B2-C3D4-E5F6-0718-293A-4B5C", "WD", "1"), (rows[2][2], rows[2][12], rows[2][13]));
@@ -519,6 +679,15 @@ public class StoreRegistrationTests : PostgresTestBase
         var registration = Service(web);
         var settings = new SettingsService(DbFactory, Session, TimeProvider.System, NullLogger<SettingsService>.Instance);
 
+        Assert.Equal(["Shmesh POS"], (await settings.GetReceiptSettingsAsync()).Header);
+        // Every version before 0.5.3 stored that heading whenever Settings was saved (for a printer, say). It was
+        // never the store's own, so it does not stand in the way of the registered details.
+        await settings.SaveReceiptSettingsAsync(new ReceiptSettings(["Shmesh POS"], ["Thank you!"]));
+        await using (var db = DbFactory.CreateDbContext())
+        {
+            db.StoreSettings.Add(new StoreSetting { Key = SettingsService.ReceiptHeaderKey, Value = "Shmesh POS", UpdatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
         Assert.Equal(["Shmesh POS"], (await settings.GetReceiptSettingsAsync()).Header);
 
         // A store that never wrote its own heading gets one made from what it registered.
@@ -795,6 +964,7 @@ public class SheetDeleteButtonTests
     private readonly FakeGoogleSheet _sheet = new();
     private const string Machine = FixedMachine.DefaultId;
     private const string OtherMachine = "A1B2-C3D4-E5F6-0718-293A-4B5C";
+    private const string ThirdMachine = "0000-1111-2222-3333-4444-5555";
 
     private static string Registration(string machine = Machine, string store = "Corner Canteen", string version = "0.5.3") =>
         JsonSerializer.Serialize(new
@@ -810,8 +980,15 @@ public class SheetDeleteButtonTests
             phone = "718-555-0100", email = "office@example.com",
         });
 
-    private int Asked => int.Parse(_sheet.Text("__asked.length"));
-    private string Toasts => _sheet.Text("__toasts.join(' | ')");
+    /// <summary>What the sheet said in its corner since the last look.</summary>
+    private string Said()
+    {
+        var said = _sheet.Text("__toasts.join(' | ')");
+        _sheet.Run("__toasts = [];");
+        return said;
+    }
+
+    private IEnumerable<string> Stores => _sheet.Registrations[1..].Select(row => row[3]);
 
     [Fact]
     public void Every_row_starts_with_an_unticked_Delete_box()
@@ -830,58 +1007,81 @@ public class SheetDeleteButtonTests
         Assert.Equal(2, machines.Length);
         Assert.Equal(("false", Machine, "0.5.4", "2"), (machines[1][0], machines[1][3], machines[1][11], machines[1][^1]));
         Assert.Equal("1", _sheet.Text("__sheets['Registrations'].boxes"));
-        Assert.Equal(0, Asked);
+        Assert.Equal("", Said());
     }
 
     [Fact]
-    public void Ticking_the_box_asks_once_and_deletes_that_whole_row_and_only_that_row()
+    public void The_first_tick_says_which_row_and_the_second_deletes_that_whole_row_and_only_that_row()
     {
         _sheet.Post(Registration(store: "First Store"));
         _sheet.Post(Registration(machine: OtherMachine, store: "TEST - safe to delete"));
-        _sheet.Post(Registration(machine: "0000-1111-2222-3333-4444-5555", store: "Third Store"));
+        _sheet.Post(Registration(machine: ThirdMachine, store: "Third Store"));
         _sheet.Post(Feedback("aaaaaaaaaaaaaaaa", store: "First Store"));
         _sheet.Post(Feedback("bbbbbbbbbbbbbbbb", store: "TEST - safe to delete"));
 
+        // One tick deletes nothing: it says what a second one would do, and the box is free to be ticked again.
         _sheet.Tick("Registrations", 3);
+        Assert.Equal(4, _sheet.Registrations.Length);
+        Assert.Equal("false", _sheet.Cells("Registrations")[2][0]);
+        Assert.Equal("Delete this row?: Tick the same box again within 30 seconds to delete row 3 of Registrations (TEST - safe to delete). " +
+                     "A computer that still runs the POS registers again the next time its POS starts.", Said());
 
-        Assert.Equal(1, Asked);
-        var question = _sheet.Text("__asked[0]");
-        Assert.StartsWith("Delete this row?|Row 3 of Registrations (TEST - safe to delete) will be deleted. This cannot be undone.", question);
-        Assert.Contains("registers again the next time its POS starts", question);
-        var machines = _sheet.Registrations;
-        Assert.Equal(3, machines.Length);
-        Assert.Equal(["First Store", "Third Store"], machines[1..].Select(row => row[3]));
+        _sheet.Tick("Registrations", 3);
+        Assert.Equal(["First Store", "Third Store"], Stores);
         Assert.All(_sheet.Cells("Registrations")[1..], row => Assert.Equal("false", row[0])); // no box is left ticked
-        Assert.Equal("Row deleted: TEST - safe to delete.", Toasts);
+        Assert.Equal("Row deleted: Deleted row 3 of Registrations (TEST - safe to delete).", Said());
         Assert.Equal("false", _sheet.Text("__locked"));
         Assert.Equal(3, _sheet.Rows.Length); // the other tab is not touched
 
+        // The row that moved up into that place is not deleted by one more tick: every row needs its own two.
+        _sheet.Tick("Registrations", 3);
+        Assert.Equal(["First Store", "Third Store"], Stores);
+        Assert.StartsWith("Delete this row?: Tick the same box again within 30 seconds to delete row 3 of Registrations (Third Store).", Said());
+
         _sheet.Tick("Feedback", 3);
-        Assert.Equal(2, Asked);
-        Assert.StartsWith("Delete this row?|Row 3 of Feedback (TEST - safe to delete) will be deleted.", _sheet.Text("__asked[1]"));
-        Assert.DoesNotContain("registers again", _sheet.Text("__asked[1]"));
+        Assert.Equal("Delete this row?: Tick the same box again within 30 seconds to delete row 3 of Feedback (TEST - safe to delete).", Said());
+        _sheet.Tick("Feedback", 3);
         Assert.Equal("aaaaaaaaaaaaaaaa", Assert.Single(_sheet.Rows[1..])[^1]);
+        Assert.Equal(["First Store", "Third Store"], Stores); // the tick on Third Store was forgotten when another row was ticked
 
         // A deleted machine is simply not known any more: if its POS is still in use, it comes back as new.
         Assert.Equal("""{"ok":true,"registered":true,"known":false}""", _sheet.Post(Registration(machine: OtherMachine, store: "TEST - safe to delete")));
-        Assert.Equal("""{"ok":true,"registered":true,"known":true}""", _sheet.Post(Registration(machine: "0000-1111-2222-3333-4444-5555", store: "Third Store")));
+        Assert.Equal("""{"ok":true,"registered":true,"known":true}""", _sheet.Post(Registration(machine: ThirdMachine, store: "Third Store")));
         // And a deleted feedback that a register sends again is written again.
         Assert.Equal("""{"ok":true}""", _sheet.Post(Feedback("bbbbbbbbbbbbbbbb")));
         Assert.Equal("""{"ok":true,"duplicate":true}""", _sheet.Post(Feedback("aaaaaaaaaaaaaaaa")));
     }
 
     [Fact]
-    public void Answering_No_deletes_nothing_and_unticks_the_box()
+    public void A_second_tick_counts_only_on_the_same_row_and_only_for_half_a_minute()
     {
-        _sheet.Post(Registration());
-        _sheet.Run("__answer = 'NO';");
+        _sheet.Post(Registration(store: "First Store"));
+        _sheet.Post(Registration(machine: OtherMachine, store: "Second Store"));
+        _sheet.Post(Registration(machine: ThirdMachine, store: "Third Store"));
+
+        // Too late: the first tick is forgotten, and this one is a first tick again.
+        _sheet.Tick("Registrations", 2);
+        _sheet.Run("__clock += 31;");
+        _sheet.Tick("Registrations", 2);
+        Assert.Equal(4, _sheet.Registrations.Length);
+        _sheet.Run("__clock += 29;");
+        Said();
+
+        // Another row in between: two ticks on two rows delete neither.
+        _sheet.Tick("Registrations", 3);
+        Assert.Equal(4, _sheet.Registrations.Length);
+        Assert.Contains("row 3 of Registrations (Second Store)", Said());
+        _sheet.Tick("Registrations", 2);
+        Assert.Equal(4, _sheet.Registrations.Length);
+
+        // The row above was deleted by someone else between the two ticks: row 2 is now another machine, and stays.
+        _sheet.Run("__sheets['Registrations'].cells.splice(1, 1);");
+        _sheet.Tick("Registrations", 2);
+        Assert.Equal(["Second Store", "Third Store"], Stores);
+        Assert.Contains("row 2 of Registrations (Second Store)", Said());
 
         _sheet.Tick("Registrations", 2);
-
-        Assert.Equal(1, Asked);
-        var row = Assert.Single(_sheet.Cells("Registrations")[1..]);
-        Assert.Equal(("false", Machine), (row[0], row[3]));
-        Assert.Equal("", Toasts);
+        Assert.Equal(["Third Store"], Stores);
     }
 
     [Fact]
@@ -890,64 +1090,68 @@ public class SheetDeleteButtonTests
         _sheet.Post(Registration());
         _sheet.Post(Registration(machine: OtherMachine));
         _sheet.Post(Feedback("0123456789abcdef"));
-        _sheet.Run("""
-            var reg = __sheets['Registrations'];
-            onEdit({ range: new __Range(reg, 2, 5, 1, 1) });            // another cell of the row was changed
-            onEdit({ range: new __Range(reg, 1, 1, 1, 1) });            // the heading
-            reg.cells[1][0] = true; reg.cells[2][0] = true;
-            onEdit({ range: new __Range(reg, 2, 1, 2, 1) });            // a block pasted over two boxes
-            reg.cells[1][0] = false; reg.cells[2][0] = false;
-            onEdit({ range: new __Range(reg, 2, 1, 1, 1) });            // a box was unticked
-            var notes = __book.insertSheet('My notes'); notes.cells = [['Delete'], [true]];
-            onEdit({ range: new __Range(notes, 2, 1, 1, 1) });          // a tab that is not the script's
-            onEdit({});
-            onEdit();
-            """);
+        for (var twice = 0; twice < 2; twice++)
+        {
+            _sheet.Run("""
+                var reg = __sheets['Registrations'];
+                onEdit({ range: new __Range(reg, 2, 5, 1, 1) });            // another cell of the row was changed
+                onEdit({ range: new __Range(reg, 1, 1, 1, 1) });            // the heading
+                reg.cells[1][0] = true; reg.cells[2][0] = true;
+                onEdit({ range: new __Range(reg, 2, 1, 2, 1) });            // a block pasted over two boxes
+                reg.cells[1][0] = false; reg.cells[2][0] = false;
+                onEdit({ range: new __Range(reg, 2, 1, 1, 1) });            // a box was unticked
+                var notes = __sheets['My notes'] || __book.insertSheet('My notes'); notes.cells = [['Delete'], [true]];
+                onEdit({ range: new __Range(notes, 2, 1, 1, 1) });          // a tab that is not the script's
+                onEdit({});
+                onEdit();
+                """);
+        }
 
-        Assert.Equal(0, Asked);
+        Assert.Equal("", Said());
         Assert.Equal(3, _sheet.Registrations.Length);
         Assert.Equal(2, _sheet.Rows.Length);
         Assert.Equal("true", _sheet.Text("__sheets['My notes'].cells[1][0]"));
     }
 
     [Fact]
-    public void The_row_that_was_asked_about_is_the_only_one_that_can_go()
+    public void A_tick_that_cannot_delete_says_why_and_deletes_nothing()
     {
         _sheet.Post(Registration(store: "First Store"));
         _sheet.Post(Registration(machine: OtherMachine, store: "Second Store"));
-        _sheet.Post(Registration(machine: "0000-1111-2222-3333-4444-5555", store: "Third Store"));
 
-        // While the question is open, someone else deletes the row above: row 3 is now another machine.
-        _sheet.Run("__whileAsking = function () { __sheets['Registrations'].cells.splice(1, 1); };");
-        _sheet.Tick("Registrations", 3);
-
-        Assert.Equal(["Second Store", "Third Store"], _sheet.Registrations[1..].Select(row => row[3]));
-        Assert.Equal("The sheet changed in the meantime. Nothing was deleted; tick the box again.", Toasts);
-        Assert.Equal("false", _sheet.Text("__locked"));
-
-        // A POS is writing at that moment: nothing is deleted, and the tick can be made again.
-        _sheet.Run("__whileAsking = null; __toasts = []; __lockBusy = true;");
+        // A POS is writing at that moment.
+        _sheet.Tick("Registrations", 2);
+        Said();
+        _sheet.Run("__lockBusy = true;");
         _sheet.Tick("Registrations", 2);
         Assert.Equal(3, _sheet.Registrations.Length);
-        Assert.Equal("The sheet is busy. Nothing was deleted; tick the box again.", Toasts);
+        Assert.Equal("Shmesh POS: The sheet is busy. Nothing was deleted; tick the box twice again.", Said());
         _sheet.Run("__lockBusy = false;");
+
+        // Google fails the deletion: the reason is said in the sheet, the lock is given back, the row is there.
+        _sheet.Run("__failDelete = true;");
         _sheet.Tick("Registrations", 2);
-        Assert.Equal("Third Store", Assert.Single(_sheet.Registrations[1..])[3]);
+        _sheet.Tick("Registrations", 2);
+        Assert.Equal(3, _sheet.Registrations.Length);
+        Assert.EndsWith("Delete did not work: The row was not deleted: Error: Service Spreadsheets failed", Said());
+        Assert.Equal("false", _sheet.Text("__locked"));
+
+        _sheet.Run("__failDelete = false;");
+        _sheet.Tick("Registrations", 2);
+        _sheet.Tick("Registrations", 2);
+        Assert.Equal(["Second Store"], Stores);
     }
 
-    [Theory]
-    [InlineData("__noWindow = true;")]
-    [InlineData("__cannotAsk = true;")]
-    public void Where_Google_does_not_let_the_script_ask_the_tick_itself_deletes_the_row(string google)
+    [Fact]
+    public void Where_Google_gives_the_script_nowhere_to_remember_the_first_tick_one_tick_deletes_the_row()
     {
         _sheet.Post(Registration());
         _sheet.Post(Registration(machine: OtherMachine, store: "Hilltop Grocery"));
-        _sheet.Run(google);
+        _sheet.Run("__noCache = true;");
 
         _sheet.Tick("Registrations", 2);
 
-        Assert.Equal(0, Asked);
-        Assert.Equal("Hilltop Grocery", Assert.Single(_sheet.Registrations[1..])[3]);
+        Assert.Equal(["Hilltop Grocery"], Stores);
     }
 
     [Fact]
@@ -993,6 +1197,7 @@ public class SheetDeleteButtonTests
         Assert.Equal(["Delete", "false", "false"], untouched.Cells("Feedback").Select(row => row[0]));
 
         // And the new box works on a row that was there before.
+        _sheet.Tick("Registrations", 2);
         _sheet.Tick("Registrations", 2);
         Assert.Single(_sheet.Cells("Registrations"));
     }

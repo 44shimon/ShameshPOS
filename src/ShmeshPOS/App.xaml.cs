@@ -151,10 +151,9 @@ public partial class App : Application, IApplicationControl
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<UpdateService>>()));
 
-        // Registering the store: the computer that holds the database is the store's server. It asks for the
-        // store's details once and sends them, with its machine ID, to the registration sheet. The machine ID is
-        // kept machine-wide, so every Windows account on this computer gets the same one.
-        var databaseIsHere = StoreRegistrationService.IsDatabaseOnThisComputer(connectionString);
+        // Registering the store: the first computer to start in a store without details asks for them once and
+        // sends them, with its machine ID, to the registration sheet; the database remembers which computer that
+        // was. The machine ID is kept machine-wide, so every Windows account on this computer gets the same one.
         builder.Services.AddSingleton<IMachineCriteriaSource, WindowsMachineCriteria>();
         builder.Services.AddSingleton<IMachineIdentity>(sp => new MachineIdentity(
             sp.GetRequiredService<IMachineCriteriaSource>(),
@@ -168,8 +167,7 @@ public partial class App : Application, IApplicationControl
             sp.GetRequiredService<IOptions<PosOptions>>(),
             sp.GetRequiredService<IOptions<RegistrationOptions>>(),
             sp.GetRequiredService<TimeProvider>(),
-            sp.GetRequiredService<ILogger<StoreRegistrationService>>(),
-            databaseIsHere));
+            sp.GetRequiredService<ILogger<StoreRegistrationService>>()));
         builder.Services.AddHostedService<RegistrationSender>();
 
         // Feedback written on this register waits in the Windows profile of the account that runs the POS until

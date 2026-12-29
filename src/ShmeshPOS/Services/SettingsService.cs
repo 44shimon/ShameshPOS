@@ -77,7 +77,7 @@ public class SettingsService(
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var values = await ReadAsync(db, [ReceiptHeaderKey, ReceiptFooterKey, ReceiptLogoKey, .. StoreKeys.Details], cancellationToken);
         return new ReceiptSettings(
-            values.TryGetValue(ReceiptHeaderKey, out var header) ? SplitLines(header) : DefaultHeader(StoreKeys.Read(values)),
+            values.TryGetValue(ReceiptHeaderKey, out var header) && !IsPlaceholderHeader(header) ? SplitLines(header) : DefaultHeader(StoreKeys.Read(values)),
             values.TryGetValue(ReceiptFooterKey, out var footer) ? SplitLines(footer) : ["Thank you!"],
             values.TryGetValue(ReceiptLogoKey, out var logo) ? DecodeLogo(logo) : null);
     }
@@ -86,6 +86,12 @@ public class SettingsService(
     /// The heading of a store that has never written its own: the name, address and phone number it registered
     /// with. Once a heading is saved in Settings (even an empty one, to print only the picture) that is what prints.
     /// </summary>
+    /// <summary>
+    /// The heading every version before 0.5.3 stored on each save of Settings, whether the store had written one
+    /// or not. It was never the store's own, so it counts as no heading: the registered details print instead.
+    /// </summary>
+    private static bool IsPlaceholderHeader(string stored) => stored.Trim() == StoreInfo.PlaceholderName;
+
     private static IReadOnlyList<string> DefaultHeader(StoreInfo? store) =>
         store is null ? [StoreInfo.PlaceholderName] : [store.Name, .. store.AddressLines, .. store.Phone.Length > 0 ? [store.Phone] : Array.Empty<string>()];
 
@@ -117,7 +123,8 @@ public class SettingsService(
         // A store that never wrote its own heading keeps getting the one made from its registered details
         // (so a later change to those shows on receipts) until the heading it saves is a different one.
         var existing = await ReadAsync(db, [ReceiptHeaderKey, .. StoreKeys.Details], cancellationToken);
-        if (existing.ContainsKey(ReceiptHeaderKey) || !header.SequenceEqual(DefaultHeader(StoreKeys.Read(existing))))
+        var hasOwnHeader = existing.TryGetValue(ReceiptHeaderKey, out var stored) && !IsPlaceholderHeader(stored);
+        if (hasOwnHeader || !header.SequenceEqual(DefaultHeader(StoreKeys.Read(existing))))
             await WriteAsync(db, ReceiptHeaderKey, string.Join("\n", header), cancellationToken);
         await WriteAsync(db, ReceiptFooterKey, string.Join("\n", footer), cancellationToken);
         await WriteAsync(db, ReceiptLogoKey, logo is null ? "" : Convert.ToBase64String(logo), cancellationToken);

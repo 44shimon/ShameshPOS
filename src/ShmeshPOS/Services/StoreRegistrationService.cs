@@ -1,7 +1,5 @@
 using System.Globalization;
-using System.Net;
 using System.Net.Http;
-using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,7 +8,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Npgsql;
 using ShmeshPOS.Data;
 using ShmeshPOS.Infrastructure;
 using ShmeshPOS.Models;
@@ -40,13 +37,14 @@ public class RegistrationOptions
     public int StartDelaySeconds { get; set; } = 30;
 
     /// <summary>
-    /// Whether this computer is the store's server (the one that registers). Not set: it is when the database
-    /// the POS uses is on this computer.
+    /// Not set: the store is registered by whichever of its computers asks first, and the database remembers
+    /// which one that was. True: this computer takes that over (after the registering computer was replaced,
+    /// say). False: this computer never asks for the store's details and never sends them.
     /// </summary>
     public bool? Server { get; set; }
 }
 
-/// <summary>The store's own details: entered once on the store's server, kept in the database, used by every register.</summary>
+/// <summary>The store's own details: entered once, kept in the database, used by every register.</summary>
 /// <param name="Address">One to three lines.</param>
 public sealed record StoreInfo(string Name, string Address, string Phone, string Email, string Contact)
 {
@@ -123,8 +121,26 @@ public static class StoreKeys
 
     public static readonly string[] Details = [Name, Address, Phone, Email, Contact];
 
+    /// <summary>
+    /// The machine ID of the computer that registered the store. It is the one that sends the registration, and
+    /// any change to the details, to the sheet: a store is registered once, whatever number of computers it has.
+    /// </summary>
+    public const string Registrar = "registration.machine";
+
+    public const string SentPrefix = "registration.sent.";
+
     /// <summary>What the registration sheet last confirmed for one machine: when, and a fingerprint of what it was sent.</summary>
-    public static string Sent(string machineId) => "registration.sent." + machineId.ToLowerInvariant();
+    public static string Sent(string machineId) => SentPrefix + machineId.ToLowerInvariant();
+
+    /// <summary>
+    /// Whether <paramref name="machineId"/> is the computer that registered the store, or is the one to become
+    /// it. A store registered by version 0.5.3 has no record of its registering computer: there it is the
+    /// computer the sheet confirmed, and where the sheet confirmed none yet, the first to send.
+    /// </summary>
+    public static bool IsRegistrar(string? registrar, IReadOnlyCollection<string> sentKeys, string machineId) =>
+        registrar is { Length: > 0 }
+            ? string.Equals(registrar, machineId, StringComparison.OrdinalIgnoreCase)
+            : sentKeys.Count == 0 || sentKeys.Contains(Sent(machineId));
 
     /// <summary>The store's details from the values kept under <see cref="Details"/>, or null when no store has been registered.</summary>
     public static StoreInfo? Read(IReadOnlyDictionary<string, string> values)
@@ -146,22 +162,20 @@ public enum RegistrationSend
     /// <summary>Not sent this time (no connection, or the sheet did not take it); it is tried again by itself.</summary>
     Waiting,
 
-    /// <summary>There was nothing to send: no store details yet, this computer is not the server, or registration is turned off.</summary>
+    /// <summary>There was nothing to send: no store details yet, another computer registered the store, or registration is turned off.</summary>
     NothingToSend,
 }
 
 /// <summary>How things stand, for the Settings screen.</summary>
-/// <param name="ConfirmedUtc">When the sheet last confirmed this machine, or null when it never has.</param>
-/// <param name="UpToDate">The sheet has the details as they are now.</param>
-public sealed record RegistrationStatus(StoreInfo? Store, DateTime? ConfirmedUtc, bool UpToDate);
+/// <param name="ConfirmedUtc">When the sheet last confirmed the store's registering computer, or null when it never has.</param>
+/// <param name="UpToDate">The sheet has the details as they are now (known only on the registering computer).</param>
+/// <param name="SentFromHere">This computer is the one that registered the store, or is the one to do it.</param>
+public sealed record RegistrationStatus(StoreInfo? Store, DateTime? ConfirmedUtc, bool UpToDate, bool SentFromHere = true);
 
 public interface IStoreRegistrationService
 {
     /// <summary>An address to register at is set. When false, nothing is asked and nothing is sent.</summary>
     bool IsAvailable { get; }
-
-    /// <summary>This computer is the store's server: the one that asks for the details and sends them.</summary>
-    bool IsServer { get; }
 
     /// <summary>This computer's machine ID.</summary>
     string MachineId { get; }
@@ -175,22 +189,26 @@ public interface IStoreRegistrationService
     /// <summary>Reads the store's details again. Every screen that shows the store's name gets it from here.</summary>
     Task<StoreInfo?> RefreshAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>True on the store's server while no store details have been saved: the POS then asks for them first.</summary>
+    /// <summary>
+    /// Reads the store's details (as <see cref="RefreshAsync"/> does) and says whether the POS has to ask for
+    /// them first: true while the database has none, on whichever computer of the store starts first.
+    /// </summary>
     Task<bool> NeedsRegistrationAsync(CancellationToken cancellationToken = default);
 
     /// <summary>What is known before anyone has typed anything: the store name given to the installer.</summary>
     StoreInfo Suggested();
 
     /// <summary>
-    /// Saves the store's details. The first time, on the server, nobody has to be logged in (it is part of
-    /// setting the POS up); after that only a user who may change settings can. Throws
+    /// Saves the store's details. The first time nobody has to be logged in (it is part of setting the POS
+    /// up); after that only a user who may change settings can. Throws
     /// <see cref="PosException"/> when something is missing.
     /// </summary>
     Task<StoreInfo> SaveAsync(StoreInfo details, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Sends the registration from the store's server. With <paramref name="onlyWhenChanged"/> it is sent only
-    /// when the sheet does not have the details as they are now.
+    /// Sends the registration from the computer that registered the store; on any other computer nothing is
+    /// sent. A store that no computer has registered yet becomes this computer's. With
+    /// <paramref name="onlyWhenChanged"/> it is sent only when the sheet does not have the details as they are now.
     /// </summary>
     Task<RegistrationSend> SendAsync(bool onlyWhenChanged = false, CancellationToken cancellationToken = default);
 
@@ -198,10 +216,11 @@ public interface IStoreRegistrationService
 }
 
 /// <summary>
-/// Registers the store. The store's server (the computer that holds the database) asks for the store's
-/// details the first time the POS starts, keeps them in the database for every register to use, and sends them
-/// with this computer's machine ID to the registration sheet. The sheet looks the machine ID up: a machine it
-/// does not know is added, one it knows is brought up to date.
+/// Registers the store, once. While the database has no store details, the POS asks for them when it starts,
+/// on whichever computer of the store that is first (normally the main computer, which is set up first). The
+/// details are kept in the database for every register to use, together with the machine ID of the computer
+/// that registered: that computer, and no other, sends them to the registration sheet. The sheet looks the
+/// machine ID up: a machine it does not know is added, one it knows is brought up to date.
 ///
 /// Nothing here ever stops the POS from selling: when the sheet cannot be reached the details are kept and
 /// sent again later, and no answer from the sheet locks or unlocks anything.
@@ -214,8 +233,7 @@ public class StoreRegistrationService(
     IOptions<PosOptions> pos,
     IOptions<RegistrationOptions> options,
     TimeProvider clock,
-    ILogger<StoreRegistrationService> logger,
-    bool databaseIsHere) : IStoreRegistrationService
+    ILogger<StoreRegistrationService> logger) : IStoreRegistrationService
 {
     /// <summary>The name the sheet's script checks for, so that stray requests to its address are not written down.</summary>
     public const string AppName = FeedbackService.AppName;
@@ -238,7 +256,8 @@ public class StoreRegistrationService(
 
     public bool IsAvailable => Address is not null;
 
-    public bool IsServer => options.Value.Server ?? databaseIsHere;
+    /// <summary>Registration:Server is false: this computer leaves registering to the others.</summary>
+    private bool StaysOut => options.Value.Server == false;
 
     public string MachineId => machine.Get().Value;
 
@@ -256,9 +275,7 @@ public class StoreRegistrationService(
 
     public async Task<bool> NeedsRegistrationAsync(CancellationToken cancellationToken = default)
     {
-        if (!IsAvailable || !IsServer) return false;
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        return await ReadStoreAsync(db, cancellationToken) is null;
+        return await RefreshAsync(cancellationToken) is null && IsAvailable && !StaysOut;
     }
 
     public StoreInfo Suggested()
@@ -276,9 +293,9 @@ public class StoreRegistrationService(
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var before = await ReadStoreAsync(db, cancellationToken);
         var mayChangeSettings = session.CurrentUser is not null && session.HasPermission(Permission.ManageSettings);
-        // Registering for the first time is part of setting the store's server up, before anyone logs in.
+        // Registering for the first time is part of setting the store up, before anyone logs in.
         // Changing what a store has registered is a settings change like any other.
-        if (!mayChangeSettings && (before is not null || !IsServer))
+        if (!mayChangeSettings && (before is not null || StaysOut))
             throw new PosException("You are not allowed to change the store's details.");
 
         if (before == store) return store;
@@ -303,7 +320,7 @@ public class StoreRegistrationService(
 
     public async Task<RegistrationSend> SendAsync(bool onlyWhenChanged = false, CancellationToken cancellationToken = default)
     {
-        if (Address is not { } address || !IsServer) return RegistrationSend.NothingToSend;
+        if (Address is not { } address || StaysOut) return RegistrationSend.NothingToSend;
 
         await _sending.WaitAsync(cancellationToken);
         try
@@ -318,6 +335,8 @@ public class StoreRegistrationService(
                     .Select(s => s.Value).FirstOrDefaultAsync(cancellationToken);
             }
             if (store is null) return RegistrationSend.NothingToSend;
+            // One computer registers the store. Every other one has nothing to send.
+            if (!await IsRegistrarAsync(id.Value, cancellationToken)) return RegistrationSend.NothingToSend;
 
             var message = Message(store, id);
             var print = Fingerprint(message);
@@ -347,50 +366,65 @@ public class StoreRegistrationService(
         var id = machine.Get();
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var store = await ReadStoreAsync(db, cancellationToken);
-        var sent = SentState.Parse(await db.StoreSettings.AsNoTracking().Where(s => s.Key == StoreKeys.Sent(id.Value))
-            .Select(s => s.Value).FirstOrDefaultAsync(cancellationToken));
+        var kept = await db.StoreSettings.AsNoTracking().Where(s => s.Key == StoreKeys.Registrar || s.Key.StartsWith(StoreKeys.SentPrefix))
+            .ToDictionaryAsync(s => s.Key, s => s.Value, cancellationToken);
+        var registrar = kept.GetValueOrDefault(StoreKeys.Registrar);
+        var sentKeys = kept.Keys.Where(key => key.StartsWith(StoreKeys.SentPrefix, StringComparison.Ordinal)).ToList();
+        var fromHere = !StaysOut && StoreKeys.IsRegistrar(registrar, sentKeys, id.Value);
+
+        // What the sheet confirmed is kept per machine: this computer's, or that of the one that registered the store.
+        var whose = fromHere ? StoreKeys.Sent(id.Value) : registrar is { Length: > 0 } ? StoreKeys.Sent(registrar) : sentKeys.FirstOrDefault();
+        var sent = whose is null ? null : SentState.Parse(kept.GetValueOrDefault(whose));
         return new RegistrationStatus(store, sent?.ConfirmedUtc,
-            store is not null && sent is not null && sent.Fingerprint == Fingerprint(Message(store, id)));
+            fromHere && store is not null && sent is not null && sent.Fingerprint == Fingerprint(Message(store, id)), fromHere);
     }
 
     /// <summary>
-    /// True when the database named in the connection string is on this computer: that computer is the store's
-    /// server. No name is looked up on the network for this; a name that is not plainly this computer is another one.
+    /// Whether this computer is the one that registered the store, by the record in the database. A store with
+    /// no such record becomes this computer's, here and now: the record's key can be written only once, so of
+    /// two computers that try in the same moment one gets it. With Registration:Server set to true this
+    /// computer takes a store over from the one that had it.
     /// </summary>
-    public static bool IsDatabaseOnThisComputer(string connectionString)
+    private async Task<bool> IsRegistrarAsync(string machineId, CancellationToken cancellationToken)
     {
-        string? hosts;
-        try
-        {
-            hosts = new NpgsqlConnectionStringBuilder(connectionString).Host;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
-        if (string.IsNullOrWhiteSpace(hosts)) return true; // Npgsql's own default is this computer
+        var now = clock.GetUtcNow().UtcDateTime;
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var kept = await db.StoreSettings.Where(s => s.Key == StoreKeys.Registrar || s.Key.StartsWith(StoreKeys.SentPrefix))
+            .ToListAsync(cancellationToken);
+        var record = kept.FirstOrDefault(s => s.Key == StoreKeys.Registrar);
+        var sentKeys = kept.Where(s => s.Key != StoreKeys.Registrar).Select(s => s.Key).ToList();
+        var takesOver = options.Value.Server == true;
 
-        var host = hosts.Split(',')[0].Trim();
-        if (host.Length == 0 || host.StartsWith('/')) return true;
-        if (host.StartsWith('[') && host.Contains(']')) host = host[1..host.IndexOf(']')];
-        else if (host.Count(c => c == ':') == 1) host = host[..host.IndexOf(':')];
-
-        if (host is "." or "(local)" || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)
-            || host.StartsWith(Environment.MachineName + ".", StringComparison.OrdinalIgnoreCase))
+        if (record is { Value.Length: > 0 })
+        {
+            if (string.Equals(record.Value, machineId, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!takesOver) return false;
+            logger.LogWarning("Machine {MachineId} takes the store's registration over from machine {Before} (Registration:Server is true here)",
+                machineId, record.Value);
+            record.Value = machineId;
+            record.UpdatedAt = now;
+            await db.SaveChangesAsync(cancellationToken);
             return true;
-        if (!IPAddress.TryParse(host, out var ip)) return false;
-        if (IPAddress.IsLoopback(ip)) return true;
+        }
+
+        if (!takesOver && !StoreKeys.IsRegistrar(null, sentKeys, machineId)) return false;
+        if (record is null) db.StoreSettings.Add(record = new StoreSetting { Key = StoreKeys.Registrar, Value = machineId });
+        record.Value = machineId;
+        record.UpdatedAt = now;
         try
         {
-            return NetworkInterface.GetAllNetworkInterfaces()
-                .SelectMany(adapter => adapter.GetIPProperties().UnicastAddresses)
-                .Any(own => own.Address.Equals(ip));
+            await db.SaveChangesAsync(cancellationToken);
         }
-        catch (NetworkInformationException)
+        catch (DbUpdateException)
         {
-            return false;
+            // Another computer of the store wrote the record in this same moment: the store is that one's.
+            await using var again = await dbFactory.CreateDbContextAsync(cancellationToken);
+            var winner = await again.StoreSettings.AsNoTracking().Where(s => s.Key == StoreKeys.Registrar)
+                .Select(s => s.Value).FirstOrDefaultAsync(cancellationToken);
+            return string.Equals(winner, machineId, StringComparison.OrdinalIgnoreCase);
         }
+        logger.LogInformation("Machine {MachineId} is the computer that registers this store", machineId);
+        return true;
     }
 
     // ---- The store's details in the database ------------------------------------------------------
@@ -547,16 +581,17 @@ public class StoreRegistrationService(
 }
 
 /// <summary>
-/// On the store's server, while the POS is running: sends the registration once after every start (the sheet
-/// then shows the version in use and when the machine was last seen), sends it again until the sheet has it,
-/// and sends it when the store's details were changed, on this computer or on another register.
+/// While the POS is running, on the computer that registered the store: sends the registration once after
+/// every start (the sheet then shows the version in use and when the machine was last seen), sends it again
+/// until the sheet has it, and sends it when the store's details were changed, on this computer or on another
+/// register. On the store's other computers every round finds that there is nothing for them to send.
 /// </summary>
 public class RegistrationSender(IStoreRegistrationService registration, IOptions<RegistrationOptions> options, ILogger<RegistrationSender> logger)
     : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!registration.IsAvailable || !registration.IsServer) return;
+        if (!registration.IsAvailable || options.Value.Server == false) return;
 
         // Let the POS start up (and the database be brought up to date) first.
         await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(options.Value.StartDelaySeconds, 0, 3600)), stoppingToken);

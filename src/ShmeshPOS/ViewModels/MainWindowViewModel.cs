@@ -71,7 +71,7 @@ public partial class MainWindowViewModel(
     {
         try
         {
-            await registration.RefreshAsync();
+            // One reading of the details serves both: showing the store's name and knowing whether to ask.
             return await registration.NeedsRegistrationAsync();
         }
         catch (Exception ex)

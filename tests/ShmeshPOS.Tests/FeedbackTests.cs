@@ -97,7 +97,7 @@ internal sealed class FakeGoogleSheet
     private const string Google = """
         var __sheets = {}, __props = {}, __log = [], __locked = false, __lockBusy = false, __releases = 0, __flushes = 0;
         var __active = true, __today = null, __failAppend = false;
-        var __answer = 'YES', __asked = [], __toasts = [], __noWindow = false, __cannotAsk = false, __whileAsking = null;
+        var __toasts = [], __cache = {}, __clock = 0, __noCache = false, __failDelete = false;
 
         function __Range(sheet, row, column, rows, columns) { this.sheet = sheet; this.row = row; this.column = column; this.rows = rows; this.columns = columns; }
         __Range.prototype.setValues = function (values) {
@@ -163,6 +163,7 @@ internal sealed class FakeGoogleSheet
         __Sheet.prototype.deleteRow = function (row) {
           if (!__locked) throw new Error('a row was deleted without holding the lock');
           if (row < 2 || row > this.cells.length) throw new Error('there is no such row');
+          if (__failDelete) throw new Error('Service Spreadsheets failed');
           this.cells.splice(row - 1, 1);
           return this;
         };
@@ -182,19 +183,17 @@ internal sealed class FakeGoogleSheet
           getId: function () { return 'BOOK'; },
           getSheetByName: function (name) { return __sheets[name] || null; },
           insertSheet: function (name) { return __sheets[name] = new __Sheet(name); },
-          toast: function (text) { __toasts.push(String(text)); }
+          toast: function (text, title, seconds) { __toasts.push((title ? title + ': ' : '') + String(text)); }
         };
-        var __ui = {
-          ButtonSet: { YES_NO: 'YES_NO' },
-          Button: { YES: 'YES', NO: 'NO' },
-          alert: function (title, text, buttons) {
-            if (__cannotAsk) throw new Error('Cannot call SpreadsheetApp.getUi().alert() from this context.');
-            if (buttons !== 'YES_NO') throw new Error('the question has no Yes and No');
-            __asked.push(title + '|' + text);
-            if (__whileAsking) __whileAsking();
-            return __answer;
-          }
-        };
+        // What a script may keep for a number of seconds; __clock is the time, in seconds, moved on by the tests.
+        var CacheService = { getScriptCache: function () {
+          if (__noCache) throw new Error('Cache service is not available.');
+          return {
+            get: function (key) { var kept = __cache[key]; return kept && kept.until > __clock ? kept.value : null; },
+            put: function (key, value, seconds) { __cache[key] = { value: String(value), until: __clock + seconds }; },
+            remove: function (key) { delete __cache[key]; }
+          };
+        } };
         // What Google does when someone ticks the box in column A of this row.
         function __tick(tab, row) {
           var sheet = __sheets[tab];
@@ -203,7 +202,8 @@ internal sealed class FakeGoogleSheet
         }
         var SpreadsheetApp = {
           getActiveSpreadsheet: function () { return __active ? __book : null; },
-          getUi: function () { if (__noWindow) throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); return __ui; },
+          // A script that waits for an answer here is stopped by Google ("Error resuming script execution").
+          getUi: function () { throw new Error('the script must not ask a question while a cell is being edited'); },
           openById: function (id) { if (id !== 'BOOK') throw new Error('no such spreadsheet'); return __book; },
           flush: function () { __flushes++; }
         };

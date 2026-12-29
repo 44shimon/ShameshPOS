@@ -40,10 +40,10 @@ public interface IMachineIdentity
 /// computer: the serial numbers themselves are never sent, logged or stored.
 ///
 /// It is worked out from the criteria alone, so reinstalling the POS gives the same ID again. It is also kept
-/// in a file, with a fingerprint of each criterion, so that the ID stays what it was when one criterion cannot
-/// be read one day or one part (the disk, say) is replaced: the ID is kept as long as at least two criteria
-/// still say what they said and no more than one says something else. A new Windows on a new disk, or another
-/// computer, is a new machine.
+/// in a file, with a fingerprint of each criterion, so that the ID stays what it was when criteria cannot be
+/// read one day, or when one part is replaced: the disk, the motherboard (which holds two of the criteria), or
+/// Windows itself. Two parts replaced at once (a new Windows on a new disk, say), or another computer, is a new
+/// machine.
 /// </summary>
 public sealed class MachineIdentity(IMachineCriteriaSource source, string stateFile, ILogger<MachineIdentity> logger) : IMachineIdentity
 {
@@ -108,13 +108,24 @@ public sealed class MachineIdentity(IMachineCriteriaSource source, string stateF
         return id;
     }
 
-    /// <summary>At least two criteria still say what they said, and no more than one says something else.</summary>
+    /// <summary>
+    /// The same computer as long as nothing that can be read today says otherwise, or one part was replaced and
+    /// the rest still says what it said. What cannot be read today says nothing either way.
+    /// </summary>
     private static bool IsSameMachine(Dictionary<string, string> kept, Dictionary<string, string> now)
     {
+        bool Changed(string letter) => kept.TryGetValue(letter, out var before) && now.TryGetValue(letter, out var today) && before != today;
+        // Parts, not criteria: the firmware identifier and the board's serial number are both the motherboard's,
+        // so a new motherboard is one replaced part although it changes two values.
+        var changedParts = (Changed("W") ? 1 : 0) + (Changed("F") || Changed("B") ? 1 : 0) + (Changed("D") ? 1 : 0);
+        // Nothing contradicts the kept ID: also when nothing at all could be read today, and for a made-up ID.
+        if (changedParts == 0) return true;
+        if (changedParts > 1) return false;
+
+        // One part was replaced. The others have to vouch for the computer: two of them, or the only other one
+        // of a computer that never gave more than two criteria.
         var same = kept.Count(k => now.TryGetValue(k.Key, out var mark) && mark == k.Value);
-        var different = kept.Count(k => now.TryGetValue(k.Key, out var mark) && mark != k.Value);
-        // A computer that only ever gave one criterion (or none: a made-up ID) is the same while nothing contradicts that.
-        return kept.Count < 2 ? different == 0 && same == kept.Count : same >= 2 && different <= 1;
+        return same >= Math.Max(1, Math.Min(2, kept.Count - 1));
     }
 
     private static bool Same(Dictionary<string, string> a, Dictionary<string, string> b) =>
@@ -161,17 +172,27 @@ public sealed class MachineIdentity(IMachineCriteriaSource source, string stateF
 
     private void Save(State state)
     {
+        // A name of its own: a half-written file that another Windows account left behind is never in the way.
+        var partial = $"{stateFile}.{Environment.ProcessId}.partial";
         try
         {
             if (Path.GetDirectoryName(stateFile) is { Length: > 0 } folder) Directory.CreateDirectory(folder);
-            var partial = stateFile + ".partial";
             File.WriteAllText(partial, JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
             File.Move(partial, stateFile, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // The ID is still the same next time as long as the computer's identifiers read the same.
+            // For example the file was made by another Windows account of this computer, which alone may replace
+            // it. The ID is still the same next time as long as the computer's identifiers read the same.
             logger.LogWarning(ex, "The machine ID could not be kept in {File}", stateFile);
+            try
+            {
+                File.Delete(partial);
+            }
+            catch (Exception leftover) when (leftover is IOException or UnauthorizedAccessException)
+            {
+                // Nothing more to do about a file that cannot be removed either.
+            }
         }
     }
 }

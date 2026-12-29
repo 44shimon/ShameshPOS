@@ -8,7 +8,7 @@ using ShmeshPOS.Services;
 namespace ShmeshPOS.ViewModels;
 
 /// <summary>
-/// Register the store: shown on the store's server the first time the POS starts there, before anyone logs in.
+/// Register the store: shown before anyone logs in, the first time the POS starts in a store whose database has no details yet.
 /// The store's name, address, phone number, e-mail address and a person to contact are all needed. They are
 /// saved for every register to use and sent, with this computer's machine ID, to the registration sheet.
 /// When the sheet cannot be reached the POS opens all the same and the registration is sent later by itself.

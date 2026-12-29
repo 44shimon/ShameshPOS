@@ -443,7 +443,7 @@ public class AdminScreenTests : PostgresTestBase
         var storeWeb = new FakeWeb(_ => FakeWeb.Answer("""{"ok":true,"registered":true,"known":false}"""));
         var storePos = Options.Create(new PosOptions { TerminalName = "TEST-1" });
         var registration = new StoreRegistrationService(new System.Net.Http.HttpClient(storeWeb), DbFactory, Session, new FixedMachine(), storePos,
-            Options.Create(new RegistrationOptions { Url = SampleStore.Address }), TimeProvider.System, NullLogger<StoreRegistrationService>.Instance, databaseIsHere: true);
+            Options.Create(new RegistrationOptions { Url = SampleStore.Address }), TimeProvider.System, NullLogger<StoreRegistrationService>.Instance);
         var storeSettingsVm = new SettingsAdminViewModel(settings, new NoPrinter(), backups, dialogs, files, updates, app, options,
             NullLogger<SettingsAdminViewModel>.Instance, cards, cardKeys, cardOptions, registration);
         await storeSettingsVm.InitializeAsync();

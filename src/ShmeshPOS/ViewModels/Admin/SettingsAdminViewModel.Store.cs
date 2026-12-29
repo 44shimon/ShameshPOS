@@ -8,7 +8,7 @@ namespace ShmeshPOS.ViewModels.Admin;
 /// <summary>
 /// Settings → Store details (every register): the name, address, phone number, e-mail address and contact
 /// person the store registered with. A change is saved with the other settings and sent to the registration
-/// sheet by the store's server.
+/// sheet by the computer that registered the store.
 /// </summary>
 public partial class SettingsAdminViewModel
 {
@@ -76,8 +76,9 @@ public partial class SettingsAdminViewModel
     }
 
     /// <summary>
-    /// After a change: the store's server sends it to the registration sheet straight away, without holding the
-    /// screen up. On another register nothing is sent from here; the server notices the change and sends it.
+    /// After a change: the computer that registered the store sends it to the registration sheet straight away,
+    /// without holding the screen up. On another computer nothing is sent from here; that one notices the
+    /// change and sends it.
     /// </summary>
     private async Task SendStoreAsync()
     {
@@ -96,14 +97,14 @@ public partial class SettingsAdminViewModel
     private string Describe(RegistrationStatus status)
     {
         if (_store is not { IsAvailable: true }) return "Registration is turned off on this computer; the details are only used inside the POS.";
-        if (status.Store is null)
-            return _store.IsServer
-                ? "This store is not registered yet."
-                : "This store is not registered yet. It is registered on the store's server (the computer that holds the database).";
-        if (!_store.IsServer) return "Registered. The store's server sends these details, and any change to them, to Shmesh POS.";
-        if (status.ConfirmedUtc is not { } confirmed)
+        if (status.Store is null) return "This store is not registered yet.";
+        var when = status.ConfirmedUtc?.ToLocalTime().ToString("ddd d MMM yyyy, h:mm tt");
+        if (!status.SentFromHere)
+            return when is null
+                ? "Saved. Another computer of this store registered it, and sends these details to Shmesh POS by itself when its internet connection allows."
+                : $"Registered with Shmesh POS by another computer of this store (last confirmed {when}). That computer sends any change to these details.";
+        if (when is null)
             return "Saved on this computer, but not received by Shmesh POS yet. It is sent again by itself when the internet connection allows.";
-        var when = confirmed.ToLocalTime().ToString("ddd d MMM yyyy, h:mm tt");
         return status.UpToDate
             ? $"Registered with Shmesh POS. Last confirmed {when}."
             : $"A change has not been received by Shmesh POS yet (last confirmed {when}). It is sent again by itself.";

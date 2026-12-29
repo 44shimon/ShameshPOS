@@ -12,13 +12,15 @@
  * messages shaped like the POS's are written, every value is cut to a fixed length, a value can never become
  * a formula, the same feedback is never written twice, and there is a limit on rows per day.
  *
- * Column A of both tabs is a tick box named "Delete". Ticking it, in the sheet, deletes that whole row after
- * asking once. It is a button for whoever keeps the sheet; nothing a POS sends can tick it.
+ * Column A of both tabs is a tick box named "Delete". Ticking it twice, in the sheet, deletes that whole row.
+ * It is a button for whoever keeps the sheet; nothing a POS sends can tick it.
  */
 
 var SHEET_NAME = 'Feedback';
 var APP_NAME = 'ShmeshPOS';
-var DELETE_HEADER = 'Delete';  // column A of both tabs: a tick box that deletes its row
+var DELETE_HEADER = 'Delete';  // column A of both tabs: a tick box that deletes its row when ticked twice
+var DELETE_SECONDS = 30;       // how long after the first tick the second one still counts
+var DELETE_ARMED = 'delete-armed';
 var HEADERS = [DELETE_HEADER, 'Received', 'Store', 'Register', 'User', 'Version', 'Kind', 'Message', 'Phone', 'E-mail', 'Written on the register', 'Id'];
 var KINDS = ['Problem', 'Idea', 'Other'];
 
@@ -59,8 +61,12 @@ function setup() {
 
 /**
  * Google runs this by itself whenever someone changes a cell in the spreadsheet. A tick in column A of the
- * "Feedback" or "Registrations" tab is the Delete button of that row: the box is unticked again, the question
- * "Delete this row?" is asked, and on Yes the whole row is deleted. Anything else that is edited is left alone.
+ * "Feedback" or "Registrations" tab is the Delete button of that row, and it is pressed twice: the first tick
+ * is unticked again and a note says which row is about to go; a second tick on the same row within
+ * DELETE_SECONDS deletes the whole row. Anything else that is edited is left alone.
+ *
+ * It asks this way, and not with a Yes/No question, because Google stops a script that waits for an answer
+ * here ("Error resuming script execution"), and then nothing is deleted at all.
  */
 function onEdit(e) {
   try {
@@ -73,61 +79,65 @@ function onEdit(e) {
     if (String(sheet.getRange(1, 1, 1, 1).getValues()[0][0]) !== DELETE_HEADER) return;
     if (range.getValue() !== true) return;
 
-    // Unticked first: if the question is never answered, the row is exactly as it was.
+    // Unticked straight away: the box is a button, not a mark that stays.
     range.setValue(false);
     var row = range.getRow();
     var keyColumn = name === SHEET_NAME ? HEADERS.length : MACHINE_COLUMN;   // the feedback's id, or the machine ID
     var storeColumn = name === SHEET_NAME ? 3 : 5;
     var key = String(sheet.getRange(row, keyColumn, 1, 1).getValues()[0][0]);
     var store = String(sheet.getRange(row, storeColumn, 1, 1).getValues()[0][0]);
+    var which = 'row ' + row + ' of ' + name + (store ? ' (' + store + ')' : '');
 
-    if (!sure_(name, row, store)) return;
+    if (!secondTick_(name + '|' + row + '|' + key)) {
+      var note = 'Tick the same box again within ' + DELETE_SECONDS + ' seconds to delete ' + which + '.';
+      if (name === REGISTRATIONS_NAME) note += ' A computer that still runs the POS registers again the next time its POS starts.';
+      return say_(note, 'Delete this row?', DELETE_SECONDS);
+    }
 
     var lock = LockService.getScriptLock();
-    if (!lock.tryLock(20000)) return say_('The sheet is busy. Nothing was deleted; tick the box again.');
+    if (!lock.tryLock(20000)) return say_('The sheet is busy. Nothing was deleted; tick the box twice again.');
     try {
-      // Rows can have moved while the question was open (someone else deleted or sorted): only the row that
-      // was asked about is ever deleted.
+      // Only the row that was ticked is ever deleted: if the rows moved in this moment, nothing is.
       if (String(sheet.getRange(row, keyColumn, 1, 1).getValues()[0][0]) !== key) {
-        return say_('The sheet changed in the meantime. Nothing was deleted; tick the box again.');
+        return say_('The sheet changed in the meantime. Nothing was deleted; tick the box twice again.');
       }
       sheet.deleteRow(row);
       SpreadsheetApp.flush();
     } finally {
       lock.releaseLock();
     }
-    say_('Row deleted' + (store ? ': ' + store : '') + '.');
+    say_('Deleted ' + which + '.', 'Row deleted');
   } catch (err) {
     console.error(err);
+    // Said in the sheet as well, so that a tick that does nothing is never a riddle.
+    say_('The row was not deleted: ' + err, 'Delete did not work', 20);
   }
 }
 
 /**
- * Asks before a row is deleted. Where Google does not let a script ask (it has no window to ask in), the tick
- * itself is the decision.
+ * True when this is the second tick on the same row within DELETE_SECONDS. A first tick is remembered and
+ * answered with false. Where Google gives the script nowhere to remember it, one tick is the decision.
  */
-function sure_(tab, row, store) {
-  var ui;
+function secondTick_(what) {
+  var cache;
   try {
-    ui = SpreadsheetApp.getUi();
-  } catch (noWindow) {
+    cache = CacheService.getScriptCache();
+    if (cache.get(DELETE_ARMED) === what) {
+      cache.remove(DELETE_ARMED);
+      return true;
+    }
+    cache.put(DELETE_ARMED, what, DELETE_SECONDS);
+    return false;
+  } catch (nowhere) {
+    console.warn(nowhere);
     return true;
   }
-  var what = 'Row ' + row + ' of ' + tab + (store ? ' (' + store + ')' : '') + ' will be deleted. This cannot be undone.';
-  if (tab === REGISTRATIONS_NAME) what += '\n\nA computer that still runs the POS registers again the next time its POS starts.';
-  var answer;
-  try {
-    answer = ui.alert('Delete this row?', what, ui.ButtonSet.YES_NO);
-  } catch (cannotAsk) {
-    return true;
-  }
-  return answer === ui.Button.YES;
 }
 
 /** A short note in the corner of the sheet; never a reason for anything to fail. */
-function say_(text) {
+function say_(text, title, seconds) {
   try {
-    SpreadsheetApp.getActiveSpreadsheet().toast(text, 'Shmesh POS');
+    SpreadsheetApp.getActiveSpreadsheet().toast(text, title || 'Shmesh POS', seconds || 8);
   } catch (quiet) {
     console.log(text);
   }
