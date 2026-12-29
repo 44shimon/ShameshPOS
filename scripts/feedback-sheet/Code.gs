@@ -11,11 +11,15 @@
  * The address is not a secret (it is inside every installed POS), so nothing that arrives is trusted: only
  * messages shaped like the POS's are written, every value is cut to a fixed length, a value can never become
  * a formula, the same feedback is never written twice, and there is a limit on rows per day.
+ *
+ * Column A of both tabs is a tick box named "Delete". Ticking it, in the sheet, deletes that whole row after
+ * asking once. It is a button for whoever keeps the sheet; nothing a POS sends can tick it.
  */
 
 var SHEET_NAME = 'Feedback';
 var APP_NAME = 'ShmeshPOS';
-var HEADERS = ['Received', 'Store', 'Register', 'User', 'Version', 'Kind', 'Message', 'Phone', 'E-mail', 'Written on the register', 'Id'];
+var DELETE_HEADER = 'Delete';  // column A of both tabs: a tick box that deletes its row
+var HEADERS = [DELETE_HEADER, 'Received', 'Store', 'Register', 'User', 'Version', 'Kind', 'Message', 'Phone', 'E-mail', 'Written on the register', 'Id'];
 var KINDS = ['Problem', 'Idea', 'Other'];
 
 var MAX_MESSAGE = 2000;        // the POS allows the same
@@ -27,27 +31,111 @@ var MAX_ROWS_PER_DAY = 300;    // more than this in one day is not feedback; the
 
 var REGISTRATION = 'registration';   // the "type" of a message that is a registration and not feedback
 var REGISTRATIONS_NAME = 'Registrations';
-var REGISTRATION_HEADERS = ['First registered', 'Last seen', 'Machine ID', 'Store', 'Address', 'Phone', 'E-mail', 'Contact',
+var REGISTRATION_HEADERS = [DELETE_HEADER, 'First registered', 'Last seen', 'Machine ID', 'Store', 'Address', 'Phone', 'E-mail', 'Contact',
   'Computer', 'Register', 'Version', 'Windows', 'Made from', 'Times seen'];
-var MACHINE_COLUMN = 3;
+var MACHINE_COLUMN = 4;
 var MAX_ADDRESS = 200;
 var MAX_NEW_MACHINES_PER_DAY = 200;  // machines never seen before
 var MAX_UPDATES_PER_DAY = 3000;      // a registered machine says it is there each time its POS starts
 
 /**
- * Run this once from the editor (choose "setup" at the top, then Run) before deploying. It asks for your
- * permission, remembers which spreadsheet this is, and makes the "Feedback" tab with its headings.
+ * Run this once from the editor (choose "setup" at the top, then Run). It asks for your permission, remembers
+ * which spreadsheet this is, and makes the "Feedback" and "Registrations" tabs with their headings. Tabs made
+ * by an earlier version of this script get their "Delete" column. Running it again changes nothing.
  */
 function setup() {
   var book = SpreadsheetApp.getActiveSpreadsheet();
   PropertiesService.getScriptProperties().setProperty('SHEET_ID', book.getId());
-  sheet_();
-  registrations_();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('The sheet is busy. Run setup again in a moment.');
+  try {
+    sheet_();
+    registrations_();
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Google runs this by itself whenever someone changes a cell in the spreadsheet. A tick in column A of the
+ * "Feedback" or "Registrations" tab is the Delete button of that row: the box is unticked again, the question
+ * "Delete this row?" is asked, and on Yes the whole row is deleted. Anything else that is edited is left alone.
+ */
+function onEdit(e) {
+  try {
+    var range = e && e.range;
+    if (!range || range.getColumn() !== 1 || range.getRow() < 2) return;
+    if (range.getNumRows() !== 1 || range.getNumColumns() !== 1) return;   // a pasted block is not a click
+    var sheet = range.getSheet();
+    var name = sheet.getName();
+    if (name !== SHEET_NAME && name !== REGISTRATIONS_NAME) return;
+    if (String(sheet.getRange(1, 1, 1, 1).getValues()[0][0]) !== DELETE_HEADER) return;
+    if (range.getValue() !== true) return;
+
+    // Unticked first: if the question is never answered, the row is exactly as it was.
+    range.setValue(false);
+    var row = range.getRow();
+    var keyColumn = name === SHEET_NAME ? HEADERS.length : MACHINE_COLUMN;   // the feedback's id, or the machine ID
+    var storeColumn = name === SHEET_NAME ? 3 : 5;
+    var key = String(sheet.getRange(row, keyColumn, 1, 1).getValues()[0][0]);
+    var store = String(sheet.getRange(row, storeColumn, 1, 1).getValues()[0][0]);
+
+    if (!sure_(name, row, store)) return;
+
+    var lock = LockService.getScriptLock();
+    if (!lock.tryLock(20000)) return say_('The sheet is busy. Nothing was deleted; tick the box again.');
+    try {
+      // Rows can have moved while the question was open (someone else deleted or sorted): only the row that
+      // was asked about is ever deleted.
+      if (String(sheet.getRange(row, keyColumn, 1, 1).getValues()[0][0]) !== key) {
+        return say_('The sheet changed in the meantime. Nothing was deleted; tick the box again.');
+      }
+      sheet.deleteRow(row);
+      SpreadsheetApp.flush();
+    } finally {
+      lock.releaseLock();
+    }
+    say_('Row deleted' + (store ? ': ' + store : '') + '.');
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+/**
+ * Asks before a row is deleted. Where Google does not let a script ask (it has no window to ask in), the tick
+ * itself is the decision.
+ */
+function sure_(tab, row, store) {
+  var ui;
+  try {
+    ui = SpreadsheetApp.getUi();
+  } catch (noWindow) {
+    return true;
+  }
+  var what = 'Row ' + row + ' of ' + tab + (store ? ' (' + store + ')' : '') + ' will be deleted. This cannot be undone.';
+  if (tab === REGISTRATIONS_NAME) what += '\n\nA computer that still runs the POS registers again the next time its POS starts.';
+  var answer;
+  try {
+    answer = ui.alert('Delete this row?', what, ui.ButtonSet.YES_NO);
+  } catch (cannotAsk) {
+    return true;
+  }
+  return answer === ui.Button.YES;
+}
+
+/** A short note in the corner of the sheet; never a reason for anything to fail. */
+function say_(text) {
+  try {
+    SpreadsheetApp.getActiveSpreadsheet().toast(text, 'Shmesh POS');
+  } catch (quiet) {
+    console.log(text);
+  }
 }
 
 /** Opening the address in a browser shows this, which proves the web app is deployed and open to anyone. */
 function doGet() {
-  return answer_({ ok: true, service: 'Shmesh POS feedback', registrations: true });
+  return answer_({ ok: true, service: 'Shmesh POS feedback', registrations: true, deleteBox: true });
 }
 
 /** One feedback from a POS, or the registration of a store's server. */
@@ -87,6 +175,7 @@ function doPost(e) {
       if (!room_('', MAX_ROWS_PER_DAY)) return later_('the limit for one day has been reached');
 
       sheet.appendRow([
+        false,
         new Date(),
         safe_(text_(data.store, MAX_NAME, false)),
         safe_(text_(data.register, MAX_NAME, false)),
@@ -99,6 +188,7 @@ function doPost(e) {
         isNaN(written.getTime()) ? '' : written,
         id
       ]);
+      box_(sheet);
       SpreadsheetApp.flush();
       return answer_({ ok: true });
     } finally {
@@ -151,15 +241,16 @@ function register_(data) {
     var row = machineRow_(sheet, machine);
     if (row === 0) {
       if (!room_('NEW_', MAX_NEW_MACHINES_PER_DAY)) return later_('the limit for one day has been reached');
-      sheet.appendRow([now, now].concat(details, [1]));
+      sheet.appendRow([false, now, now].concat(details, [1]));
+      box_(sheet);
       SpreadsheetApp.flush();
       return answer_({ ok: true, registered: true, known: false });
     }
 
     if (!room_('SEEN_', MAX_UPDATES_PER_DAY)) return later_('the limit for one day has been reached');
-    // "First registered" (the first column) stays as it is; everything after it is as the machine says now.
+    // The tick box and "First registered" stay as they are; everything after them is as the machine says now.
     var seen = Number(sheet.getRange(row, REGISTRATION_HEADERS.length, 1, 1).getValues()[0][0]) || 1;
-    sheet.getRange(row, 2, 1, REGISTRATION_HEADERS.length - 1).setValues([[now].concat(details, [seen + 1])]);
+    sheet.getRange(row, 3, 1, REGISTRATION_HEADERS.length - 2).setValues([[now].concat(details, [seen + 1])]);
     SpreadsheetApp.flush();
     return answer_({ ok: true, registered: true, known: true });
   } finally {
@@ -178,16 +269,48 @@ function registrations_() {
       // Only how it looks; a row is written whether or not this works.
       sheet.getRange(1, 1, 1, REGISTRATION_HEADERS.length).setFontWeight('bold');
       sheet.setFrozenRows(1);
-      sheet.getRange('A:B').setNumberFormat('yyyy-mm-dd hh:mm');
+      sheet.getRange('B:C').setNumberFormat('yyyy-mm-dd hh:mm');
       // Plain text, so that a phone number keeps its leading zero or plus sign.
-      sheet.getRange('C:M').setNumberFormat('@');
-      sheet.setColumnWidth(3, 240);
-      sheet.setColumnWidth(5, 320);
+      sheet.getRange('D:N').setNumberFormat('@');
+      sheet.setColumnWidth(1, 60);
+      sheet.setColumnWidth(4, 240);
+      sheet.setColumnWidth(6, 320);
     } catch (looks) {
       console.warn(looks);
     }
+  } else {
+    deleteColumn_(sheet);
   }
   return sheet;
+}
+
+/**
+ * A tab made by an earlier version of this script has no "Delete" column: it gets one, in front of everything
+ * else, with a tick box in every row that is there. What was in the tab moves one column to the right, with
+ * its formats and with any columns you added yourself.
+ */
+function deleteColumn_(sheet) {
+  if (String(sheet.getRange(1, 1, 1, 1).getValues()[0][0]) === DELETE_HEADER) return;
+  sheet.insertColumnBefore(1);
+  sheet.getRange(1, 1, 1, 1).setValues([[DELETE_HEADER]]);
+  var last = sheet.getLastRow();
+  if (last > 1) sheet.getRange(2, 1, last - 1, 1).insertCheckboxes();
+  try {
+    sheet.getRange(1, 1, 1, 1).setFontWeight('bold');
+    sheet.setColumnWidth(1, 60);
+  } catch (looks) {
+    console.warn(looks);
+  }
+}
+
+/** The row that was just added gets its tick box. */
+function box_(sheet) {
+  try {
+    sheet.getRange(sheet.getLastRow(), 1, 1, 1).insertCheckboxes();
+  } catch (looks) {
+    // The row is there; it only has the word FALSE where its tick box would be.
+    console.warn(looks);
+  }
 }
 
 /** The row this machine ID is in, or 0 when the tab does not have it. */
@@ -218,16 +341,19 @@ function sheet_() {
       // Only how it looks; a row is written whether or not this works.
       sheet.getRange(1, 1, 1, HEADERS.length).setFontWeight('bold');
       sheet.setFrozenRows(1);
-      sheet.getRange('A:A').setNumberFormat('yyyy-mm-dd hh:mm');
-      sheet.getRange('J:J').setNumberFormat('yyyy-mm-dd hh:mm');
+      sheet.getRange('B:B').setNumberFormat('yyyy-mm-dd hh:mm');
+      sheet.getRange('K:K').setNumberFormat('yyyy-mm-dd hh:mm');
       // Plain text, so that a phone number keeps its leading zero or plus sign.
-      sheet.getRange('B:I').setNumberFormat('@');
-      sheet.getRange('K:K').setNumberFormat('@');
-      sheet.getRange('G:G').setWrap(true);
-      sheet.setColumnWidth(7, 520);
+      sheet.getRange('C:J').setNumberFormat('@');
+      sheet.getRange('L:L').setNumberFormat('@');
+      sheet.getRange('H:H').setWrap(true);
+      sheet.setColumnWidth(1, 60);
+      sheet.setColumnWidth(8, 520);
     } catch (looks) {
       console.warn(looks);
     }
+  } else {
+    deleteColumn_(sheet);
   }
   return sheet;
 }

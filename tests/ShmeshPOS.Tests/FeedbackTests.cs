@@ -97,6 +97,7 @@ internal sealed class FakeGoogleSheet
     private const string Google = """
         var __sheets = {}, __props = {}, __log = [], __locked = false, __lockBusy = false, __releases = 0, __flushes = 0;
         var __active = true, __today = null, __failAppend = false;
+        var __answer = 'YES', __asked = [], __toasts = [], __noWindow = false, __cannotAsk = false, __whileAsking = null;
 
         function __Range(sheet, row, column, rows, columns) { this.sheet = sheet; this.row = row; this.column = column; this.rows = rows; this.columns = columns; }
         __Range.prototype.setValues = function (values) {
@@ -118,6 +119,22 @@ internal sealed class FakeGoogleSheet
           }
           return values;
         };
+        __Range.prototype.getRow = function () { return this.row; };
+        __Range.prototype.getColumn = function () { return this.column; };
+        __Range.prototype.getNumRows = function () { return this.rows; };
+        __Range.prototype.getNumColumns = function () { return this.columns; };
+        __Range.prototype.getSheet = function () { return this.sheet; };
+        __Range.prototype.getValue = function () { return this.getValues()[0][0]; };
+        __Range.prototype.setValue = function (value) { (this.sheet.cells[this.row - 1] = this.sheet.cells[this.row - 1] || [])[this.column - 1] = value; return this; };
+        // A tick box shows what is in its cell: an empty cell becomes an unticked box.
+        __Range.prototype.insertCheckboxes = function () {
+          for (var i = 0; i < this.rows; i++) {
+            var cells = this.sheet.cells[this.row - 1 + i];
+            if (cells[this.column - 1] !== true) cells[this.column - 1] = false;
+            this.sheet.boxes++;
+          }
+          return this;
+        };
         __Range.prototype.setFontWeight = function () { return this; };
         __Range.prototype.setNumberFormat = function (format) { this.sheet.formats.push(format); return this; };
         __Range.prototype.setWrap = function () { return this; };
@@ -136,8 +153,19 @@ internal sealed class FakeGoogleSheet
           };
         };
 
-        function __Sheet() { this.cells = []; this.formats = []; this.frozen = 0; }
+        function __Sheet(name) { this.name = name; this.cells = []; this.formats = []; this.frozen = 0; this.boxes = 0; }
+        __Sheet.prototype.getName = function () { return this.name; };
         __Sheet.prototype.getLastRow = function () { return this.cells.length; };
+        __Sheet.prototype.insertColumnBefore = function (column) {
+          for (var i = 0; i < this.cells.length; i++) this.cells[i].splice(column - 1, 0, '');
+          return this;
+        };
+        __Sheet.prototype.deleteRow = function (row) {
+          if (!__locked) throw new Error('a row was deleted without holding the lock');
+          if (row < 2 || row > this.cells.length) throw new Error('there is no such row');
+          this.cells.splice(row - 1, 1);
+          return this;
+        };
         __Sheet.prototype.appendRow = function (row) {
           if (!__locked) throw new Error('a row was added without holding the lock');
           if (__failAppend) throw new Error('Service Spreadsheets failed');
@@ -153,10 +181,29 @@ internal sealed class FakeGoogleSheet
         var __book = {
           getId: function () { return 'BOOK'; },
           getSheetByName: function (name) { return __sheets[name] || null; },
-          insertSheet: function (name) { return __sheets[name] = new __Sheet(); }
+          insertSheet: function (name) { return __sheets[name] = new __Sheet(name); },
+          toast: function (text) { __toasts.push(String(text)); }
         };
+        var __ui = {
+          ButtonSet: { YES_NO: 'YES_NO' },
+          Button: { YES: 'YES', NO: 'NO' },
+          alert: function (title, text, buttons) {
+            if (__cannotAsk) throw new Error('Cannot call SpreadsheetApp.getUi().alert() from this context.');
+            if (buttons !== 'YES_NO') throw new Error('the question has no Yes and No');
+            __asked.push(title + '|' + text);
+            if (__whileAsking) __whileAsking();
+            return __answer;
+          }
+        };
+        // What Google does when someone ticks the box in column A of this row.
+        function __tick(tab, row) {
+          var sheet = __sheets[tab];
+          sheet.cells[row - 1][0] = true;
+          onEdit({ range: new __Range(sheet, row, 1, 1, 1), value: 'TRUE' });
+        }
         var SpreadsheetApp = {
           getActiveSpreadsheet: function () { return __active ? __book : null; },
+          getUi: function () { if (__noWindow) throw new Error('Cannot call SpreadsheetApp.getUi() from this context.'); return __ui; },
           openById: function (id) { if (id !== 'BOOK') throw new Error('no such spreadsheet'); return __book; },
           flush: function () { __flushes++; }
         };
@@ -208,15 +255,29 @@ internal sealed class FakeGoogleSheet
 
     public string Text(string expression) => _engine.Evaluate($"String({expression})").AsString();
 
-    /// <summary>Every row of the "Feedback" tab, headings first; dates as ISO text.</summary>
-    public string[][] Rows => RowsOf("Feedback");
+    /// <summary>
+    /// Every row of the "Feedback" tab, headings first; dates as ISO text. What a POS sent starts in column B:
+    /// column A, the "Delete" tick box, is left out here (see <see cref="Cells"/> for the tab as it is).
+    /// </summary>
+    public string[][] Rows => Data("Feedback");
 
-    /// <summary>Every row of the "Registrations" tab, headings first; dates as ISO text, numbers as text.</summary>
-    public string[][] Registrations => RowsOf("Registrations");
+    /// <summary>Every row of the "Registrations" tab from column B on, headings first; dates as ISO text, numbers as text.</summary>
+    public string[][] Registrations => Data("Registrations");
 
-    private string[][] RowsOf(string tab) =>
+    private string[][] Data(string tab)
+    {
+        var cells = Cells(tab);
+        return cells.Length > 0 && cells[0][0] == "Delete" ? cells.Select(row => row[1..]).ToArray() : cells;
+    }
+
+    /// <summary>A tab exactly as it is, column A included; a tick box is "true" or "false".</summary>
+    public string[][] Cells(string tab) =>
         JsonSerializer.Deserialize<string[][]>(_engine.Evaluate(
-            "JSON.stringify((__sheets['" + tab + "'] || { cells: [] }).cells.map(function (row) { return row.map(function (cell) { return typeof cell === 'number' ? String(cell) : cell; }); }))").AsString())!;
+            "JSON.stringify((__sheets['" + tab + "'] || { cells: [] }).cells.map(function (row) { return row.map(function (cell) {" +
+            " return typeof cell === 'number' || typeof cell === 'boolean' ? String(cell) : cell === undefined || cell === null ? '' : cell; }); }))").AsString())!;
+
+    /// <summary>Someone ticks the "Delete" box of this row (the headings are row 1) in the sheet.</summary>
+    public void Tick(string tab, int row) => _engine.Execute($"__tick('{tab}', {row});");
 
     /// <summary>As the internet: every request is handed to the script.</summary>
     public FakeWeb AsWeb() => new(body => FakeWeb.Answer(Post(body)));
@@ -915,7 +976,7 @@ public class FeedbackSheetScriptTests : IDisposable
         Assert.Equal(2, _sheet.Rows.Length);
 
         // Opened in a browser, the address says that it is up.
-        Assert.Equal("""{"ok":true,"service":"Shmesh POS feedback","registrations":true}""", _sheet.Get());
+        Assert.Equal("""{"ok":true,"service":"Shmesh POS feedback","registrations":true,"deleteBox":true}""", _sheet.Get());
     }
 }
 

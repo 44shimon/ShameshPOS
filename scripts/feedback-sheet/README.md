@@ -7,12 +7,22 @@ Since version 0.5.3 the same script also keeps the list of stores: each store's 
 registration (the store's details and the computer's machine ID) to the same address, and the script keeps
 one row for each machine in a second tab named **Registrations**.
 
-> **If your sheet was set up before 0.5.3**, the script behind it has to be replaced once. Open the sheet,
-> **Extensions → Apps Script**, replace everything in `Code.gs` with the `Code.gs` in this folder, **Save**,
-> then **Deploy → Manage deployments** → the pencil → **Version: New version** → **Deploy**. The address stays
-> the same. Open the address in a browser: it must now say `"registrations":true`. Until this is done the
-> stores' registrations wait on their servers (nothing is lost, and nothing is written to the Feedback tab),
-> and they arrive by themselves within half an hour afterwards.
+Column A of both tabs is a tick box named **Delete**: tick it and that whole row is deleted (see
+[Deleting a row](#deleting-a-row)).
+
+> **If the script behind your sheet is an older one**, replace it, in this order:
+>
+> 1. Open the sheet, **Extensions → Apps Script**, replace everything in `Code.gs` with the `Code.gs` in this
+>    folder, and **Save**.
+> 2. **Deploy → Manage deployments** → the pencil → **Version: New version** → **Deploy**. The address stays
+>    the same. Open the address in a browser: it must say `"registrations":true,"deleteBox":true`.
+> 3. Only then choose **setup** at the top of the editor and click **Run**. It gives the tabs that are already
+>    there their **Delete** column; everything in them moves one column to the right.
+>
+> Deploy before running setup: the version that is deployed is the one that writes the rows, and an older one
+> would write them one column off into a tab that already has the new column. A sheet set up before 0.5.3 has
+> no Registrations tab yet; until the new script is deployed, the stores' registrations wait on their servers
+> (nothing is lost) and arrive by themselves within half an hour afterwards.
 
 This is set up **once**, by whoever should own the sheet. It takes about five minutes and costs nothing.
 
@@ -36,7 +46,7 @@ This is set up **once**, by whoever should own the sheet. It takes about five mi
 6. Check it: open that address in a private (incognito) browser window. It must show
 
    ```
-   {"ok":true,"service":"Shmesh POS feedback","registrations":true}
+   {"ok":true,"service":"Shmesh POS feedback","registrations":true,"deleteBox":true}
    ```
 
    If a Google sign-in page appears instead, access is not *Anyone*. Accounts that belong to a company or
@@ -63,6 +73,7 @@ are the same: a *web app*, run as *you*, open to *anyone*.
 
 | Column | What it is |
 |---|---|
+| Delete | A tick box. Ticking it deletes this row |
 | Received | When the row reached the sheet |
 | Store | The first line of the store's receipt heading (or `Pos:StoreName`) |
 | Register | The register's name |
@@ -76,7 +87,7 @@ are the same: a *web app*, run as *you*, open to *anyone*.
 | Id | Made up by the register. It is how the sheet knows a feedback it already has |
 
 You can sort, filter, colour and add your own columns to the right (for example *Status* or *Answered*).
-Keep the first eleven columns and the tab's name as they are.
+Keep the first twelve columns and the tab's name as they are.
 
 ## The Registrations tab
 
@@ -85,6 +96,7 @@ and a machine that is there has its row brought up to date.
 
 | Column | What it is |
 |---|---|
+| Delete | A tick box. Ticking it deletes this row |
 | First registered | When this machine was first added. Never changed afterwards |
 | Last seen | The last time this machine sent its registration: after every start of the POS on it, and when the store's details were changed |
 | Machine ID | The computer's ID, like `3F9A-17C2-0B4D-99E1-A2C3-5D7F`. It is how the sheet knows a machine it already has |
@@ -102,8 +114,24 @@ and a machine that is there has its row brought up to date.
 
 A store that replaces its server, or installs Windows afresh, appears as a new row with a new machine ID and
 the same store details; the old row simply stops being seen. You can sort and filter, and add your own columns
-to the right of *Times seen* (for example *Notes*). Keep the first fourteen columns, their order and the tab's
+to the right of *Times seen* (for example *Notes*). Keep the first fifteen columns, their order and the tab's
 name as they are. Sorting is safe: the script finds a machine by its ID, not by its row.
+
+## Deleting a row
+
+Google Sheets has no buttons inside cells, so the button is a tick box: column A, **Delete**, in both tabs.
+
+- **Tick the box** of a row. The sheet asks *Delete this row?* and names the row and its store. **Yes** deletes
+  the whole row; **No** leaves it, and the box is unticked again either way.
+- The script cannot bring a row back. The sheet's own **File → Version history** can.
+- **Deleting a machine does not stop its POS.** The sheet decides nothing about a POS. A computer that still
+  runs the POS is added again, as a new machine, the next time its POS starts. Deleting is for test rows and for
+  machines that are gone.
+- A deleted feedback is gone: the register that sent it no longer has it.
+- Only a single click on one box counts. Pasting over the column, or ticking a box in a tab of your own, deletes
+  nothing. Anyone you gave edit rights to the sheet can delete rows this way, as they could by hand.
+- If Google does not show the question (it gives the script up to 30 seconds, and some ways of opening a sheet
+  have no window for it), either nothing happens and you tick again, or the row is deleted without the question.
 
 ## Good to know
 

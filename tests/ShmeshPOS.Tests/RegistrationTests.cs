@@ -787,3 +787,213 @@ public class RegistrationScreenTests
         Assert.Equal(1, app.Exits);
     }
 }
+
+// ---- The Delete tick box in column A of the sheet ----------------------------------------------------
+
+public class SheetDeleteButtonTests
+{
+    private readonly FakeGoogleSheet _sheet = new();
+    private const string Machine = FixedMachine.DefaultId;
+    private const string OtherMachine = "A1B2-C3D4-E5F6-0718-293A-4B5C";
+
+    private static string Registration(string machine = Machine, string store = "Corner Canteen", string version = "0.5.3") =>
+        JsonSerializer.Serialize(new
+        {
+            app = "ShmeshPOS", type = "registration", machine, basis = "WFBD", store, address = "12 Main Street, Brooklyn, NY 11211", phone = "718-555-0100",
+            email = "office@example.com", contact = "Leah K", computer = "SERVER-PC", register = "FRONT-1", version, windows = "Microsoft Windows 10.0.26100",
+        });
+
+    private static string Feedback(string id, string message = "hello", string store = "Corner Canteen") =>
+        JsonSerializer.Serialize(new
+        {
+            app = "ShmeshPOS", id, written = "2026-12-29T15:04:05Z", store, register = "FRONT-1", user = "Leah K", version = "0.5.3", kind = "Idea", message,
+            phone = "718-555-0100", email = "office@example.com",
+        });
+
+    private int Asked => int.Parse(_sheet.Text("__asked.length"));
+    private string Toasts => _sheet.Text("__toasts.join(' | ')");
+
+    [Fact]
+    public void Every_row_starts_with_an_unticked_Delete_box()
+    {
+        _sheet.Post(Feedback("0123456789abcdef"));
+        _sheet.Post(Registration());
+        _sheet.Post(Registration(version: "0.5.4")); // seen again: the same row, the same box
+
+        var feedback = _sheet.Cells("Feedback");
+        Assert.Equal(("Delete", "Received", "Id"), (feedback[0][0], feedback[0][1], feedback[0][^1]));
+        Assert.Equal(("false", "0123456789abcdef"), (feedback[1][0], feedback[1][^1]));
+        Assert.Equal("1", _sheet.Text("__sheets['Feedback'].boxes"));
+
+        var machines = _sheet.Cells("Registrations");
+        Assert.Equal(["Delete", "First registered", "Last seen", "Machine ID"], machines[0][..4]);
+        Assert.Equal(2, machines.Length);
+        Assert.Equal(("false", Machine, "0.5.4", "2"), (machines[1][0], machines[1][3], machines[1][11], machines[1][^1]));
+        Assert.Equal("1", _sheet.Text("__sheets['Registrations'].boxes"));
+        Assert.Equal(0, Asked);
+    }
+
+    [Fact]
+    public void Ticking_the_box_asks_once_and_deletes_that_whole_row_and_only_that_row()
+    {
+        _sheet.Post(Registration(store: "First Store"));
+        _sheet.Post(Registration(machine: OtherMachine, store: "TEST - safe to delete"));
+        _sheet.Post(Registration(machine: "0000-1111-2222-3333-4444-5555", store: "Third Store"));
+        _sheet.Post(Feedback("aaaaaaaaaaaaaaaa", store: "First Store"));
+        _sheet.Post(Feedback("bbbbbbbbbbbbbbbb", store: "TEST - safe to delete"));
+
+        _sheet.Tick("Registrations", 3);
+
+        Assert.Equal(1, Asked);
+        var question = _sheet.Text("__asked[0]");
+        Assert.StartsWith("Delete this row?|Row 3 of Registrations (TEST - safe to delete) will be deleted. This cannot be undone.", question);
+        Assert.Contains("registers again the next time its POS starts", question);
+        var machines = _sheet.Registrations;
+        Assert.Equal(3, machines.Length);
+        Assert.Equal(["First Store", "Third Store"], machines[1..].Select(row => row[3]));
+        Assert.All(_sheet.Cells("Registrations")[1..], row => Assert.Equal("false", row[0])); // no box is left ticked
+        Assert.Equal("Row deleted: TEST - safe to delete.", Toasts);
+        Assert.Equal("false", _sheet.Text("__locked"));
+        Assert.Equal(3, _sheet.Rows.Length); // the other tab is not touched
+
+        _sheet.Tick("Feedback", 3);
+        Assert.Equal(2, Asked);
+        Assert.StartsWith("Delete this row?|Row 3 of Feedback (TEST - safe to delete) will be deleted.", _sheet.Text("__asked[1]"));
+        Assert.DoesNotContain("registers again", _sheet.Text("__asked[1]"));
+        Assert.Equal("aaaaaaaaaaaaaaaa", Assert.Single(_sheet.Rows[1..])[^1]);
+
+        // A deleted machine is simply not known any more: if its POS is still in use, it comes back as new.
+        Assert.Equal("""{"ok":true,"registered":true,"known":false}""", _sheet.Post(Registration(machine: OtherMachine, store: "TEST - safe to delete")));
+        Assert.Equal("""{"ok":true,"registered":true,"known":true}""", _sheet.Post(Registration(machine: "0000-1111-2222-3333-4444-5555", store: "Third Store")));
+        // And a deleted feedback that a register sends again is written again.
+        Assert.Equal("""{"ok":true}""", _sheet.Post(Feedback("bbbbbbbbbbbbbbbb")));
+        Assert.Equal("""{"ok":true,"duplicate":true}""", _sheet.Post(Feedback("aaaaaaaaaaaaaaaa")));
+    }
+
+    [Fact]
+    public void Answering_No_deletes_nothing_and_unticks_the_box()
+    {
+        _sheet.Post(Registration());
+        _sheet.Run("__answer = 'NO';");
+
+        _sheet.Tick("Registrations", 2);
+
+        Assert.Equal(1, Asked);
+        var row = Assert.Single(_sheet.Cells("Registrations")[1..]);
+        Assert.Equal(("false", Machine), (row[0], row[3]));
+        Assert.Equal("", Toasts);
+    }
+
+    [Fact]
+    public void Nothing_else_that_is_edited_deletes_a_row()
+    {
+        _sheet.Post(Registration());
+        _sheet.Post(Registration(machine: OtherMachine));
+        _sheet.Post(Feedback("0123456789abcdef"));
+        _sheet.Run("""
+            var reg = __sheets['Registrations'];
+            onEdit({ range: new __Range(reg, 2, 5, 1, 1) });            // another cell of the row was changed
+            onEdit({ range: new __Range(reg, 1, 1, 1, 1) });            // the heading
+            reg.cells[1][0] = true; reg.cells[2][0] = true;
+            onEdit({ range: new __Range(reg, 2, 1, 2, 1) });            // a block pasted over two boxes
+            reg.cells[1][0] = false; reg.cells[2][0] = false;
+            onEdit({ range: new __Range(reg, 2, 1, 1, 1) });            // a box was unticked
+            var notes = __book.insertSheet('My notes'); notes.cells = [['Delete'], [true]];
+            onEdit({ range: new __Range(notes, 2, 1, 1, 1) });          // a tab that is not the script's
+            onEdit({});
+            onEdit();
+            """);
+
+        Assert.Equal(0, Asked);
+        Assert.Equal(3, _sheet.Registrations.Length);
+        Assert.Equal(2, _sheet.Rows.Length);
+        Assert.Equal("true", _sheet.Text("__sheets['My notes'].cells[1][0]"));
+    }
+
+    [Fact]
+    public void The_row_that_was_asked_about_is_the_only_one_that_can_go()
+    {
+        _sheet.Post(Registration(store: "First Store"));
+        _sheet.Post(Registration(machine: OtherMachine, store: "Second Store"));
+        _sheet.Post(Registration(machine: "0000-1111-2222-3333-4444-5555", store: "Third Store"));
+
+        // While the question is open, someone else deletes the row above: row 3 is now another machine.
+        _sheet.Run("__whileAsking = function () { __sheets['Registrations'].cells.splice(1, 1); };");
+        _sheet.Tick("Registrations", 3);
+
+        Assert.Equal(["Second Store", "Third Store"], _sheet.Registrations[1..].Select(row => row[3]));
+        Assert.Equal("The sheet changed in the meantime. Nothing was deleted; tick the box again.", Toasts);
+        Assert.Equal("false", _sheet.Text("__locked"));
+
+        // A POS is writing at that moment: nothing is deleted, and the tick can be made again.
+        _sheet.Run("__whileAsking = null; __toasts = []; __lockBusy = true;");
+        _sheet.Tick("Registrations", 2);
+        Assert.Equal(3, _sheet.Registrations.Length);
+        Assert.Equal("The sheet is busy. Nothing was deleted; tick the box again.", Toasts);
+        _sheet.Run("__lockBusy = false;");
+        _sheet.Tick("Registrations", 2);
+        Assert.Equal("Third Store", Assert.Single(_sheet.Registrations[1..])[3]);
+    }
+
+    [Theory]
+    [InlineData("__noWindow = true;")]
+    [InlineData("__cannotAsk = true;")]
+    public void Where_Google_does_not_let_the_script_ask_the_tick_itself_deletes_the_row(string google)
+    {
+        _sheet.Post(Registration());
+        _sheet.Post(Registration(machine: OtherMachine, store: "Hilltop Grocery"));
+        _sheet.Run(google);
+
+        _sheet.Tick("Registrations", 2);
+
+        Assert.Equal(0, Asked);
+        Assert.Equal("Hilltop Grocery", Assert.Single(_sheet.Registrations[1..])[3]);
+    }
+
+    [Fact]
+    public void Tabs_made_by_the_earlier_script_get_the_Delete_column_and_keep_everything_they_had()
+    {
+        // The two tabs as version 0.5.3's script left them: no Delete column, and a column the owner added.
+        _sheet.Run("""
+            var feedback = __book.insertSheet('Feedback');
+            feedback.cells = [
+              ['Received', 'Store', 'Register', 'User', 'Version', 'Kind', 'Message', 'Phone', 'E-mail', 'Written on the register', 'Id', 'Answered'],
+              [new Date('2026-12-21T23:23:06Z'), 'Corner Canteen', 'FRONT-1', 'Leah K', '0.5.0', 'Problem', 'hello', '718-555-0100', 'office@example.com', new Date('2026-12-21T23:23:01Z'), 'aaaaaaaaaaaaaaaa', 'yes']
+            ];
+            var machines = __book.insertSheet('Registrations');
+            machines.cells = [
+              ['First registered', 'Last seen', 'Machine ID', 'Store', 'Address', 'Phone', 'E-mail', 'Contact', 'Computer', 'Register', 'Version', 'Windows', 'Made from', 'Times seen'],
+              [new Date('2026-12-29T19:40:00Z'), new Date('2026-12-29T19:41:00Z'), '3F9A-17C2-0B4D-99E1-A2C3-5D7F', 'Corner Canteen', '12 Main Street', '718-555-0100', 'office@example.com', 'Leah K', 'SERVER-PC', 'FRONT-1', '0.5.3', 'Windows', 'WFBD', 2]
+            ];
+            """);
+
+        _sheet.Run("setup(); setup();"); // the second time changes nothing
+
+        var feedback = _sheet.Cells("Feedback");
+        Assert.Equal(13, feedback[0].Length);
+        Assert.Equal(("Delete", "Received", "Id", "Answered"), (feedback[0][0], feedback[0][1], feedback[0][11], feedback[0][12]));
+        Assert.Equal(("false", "Corner Canteen", "aaaaaaaaaaaaaaaa", "yes"), (feedback[1][0], feedback[1][2], feedback[1][11], feedback[1][12]));
+        var machines = _sheet.Cells("Registrations");
+        Assert.Equal(15, machines[0].Length);
+        Assert.Equal(("Delete", "First registered", "Machine ID", "Times seen"), (machines[0][0], machines[0][1], machines[0][3], machines[0][14]));
+        Assert.Equal(("false", Machine, "2"), (machines[1][0], machines[1][3], machines[1][14]));
+        Assert.Equal("false", _sheet.Text("__locked"));
+
+        // What was there is still found where it now is: nothing is written twice.
+        Assert.Equal("""{"ok":true,"duplicate":true}""", _sheet.Post(Feedback("aaaaaaaaaaaaaaaa")));
+        Assert.Equal("""{"ok":true,"registered":true,"known":true}""", _sheet.Post(Registration(version: "0.5.4")));
+        machines = _sheet.Cells("Registrations");
+        Assert.Equal(2, machines.Length);
+        Assert.Equal(("2026-12-29T19:40:00.000Z", Machine, "0.5.4", "3"), (machines[1][1], machines[1][3], machines[1][11], machines[1][14]));
+
+        // Without setup, the first message from a POS does the same.
+        var untouched = new FakeGoogleSheet();
+        untouched.Run("var old = __book.insertSheet('Feedback'); old.cells = [['Received', 'Store'], ['x', 'Corner Canteen']];");
+        Assert.Equal("""{"ok":true}""", untouched.Post(Feedback("cccccccccccccccc")));
+        Assert.Equal(["Delete", "false", "false"], untouched.Cells("Feedback").Select(row => row[0]));
+
+        // And the new box works on a row that was there before.
+        _sheet.Tick("Registrations", 2);
+        Assert.Single(_sheet.Cells("Registrations"));
+    }
+}
