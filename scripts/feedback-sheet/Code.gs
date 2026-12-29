@@ -1,8 +1,12 @@
 /**
- * Shmesh POS feedback -> this Google Sheet.
+ * Shmesh POS feedback and store registrations -> this Google Sheet.
  *
  * The POS sends each feedback to this script's web address as a small JSON message; the script adds it as one
  * row to the tab named "Feedback". How to set it up is in README.md beside this file.
+ *
+ * A store's server sends its registration to the same address: the store's details and the computer's machine
+ * ID. The script looks the machine ID up in the tab named "Registrations". A machine it does not know gets a
+ * new row; a machine it knows has its row brought up to date. There is one row for each machine.
  *
  * The address is not a secret (it is inside every installed POS), so nothing that arrives is trusted: only
  * messages shaped like the POS's are written, every value is cut to a fixed length, a value can never become
@@ -21,6 +25,15 @@ var MAX_NAME = 100;
 var MAX_BODY = 40000;          // characters in one request
 var MAX_ROWS_PER_DAY = 300;    // more than this in one day is not feedback; the POS keeps the rest and tries again
 
+var REGISTRATION = 'registration';   // the "type" of a message that is a registration and not feedback
+var REGISTRATIONS_NAME = 'Registrations';
+var REGISTRATION_HEADERS = ['First registered', 'Last seen', 'Machine ID', 'Store', 'Address', 'Phone', 'E-mail', 'Contact',
+  'Computer', 'Register', 'Version', 'Windows', 'Made from', 'Times seen'];
+var MACHINE_COLUMN = 3;
+var MAX_ADDRESS = 200;
+var MAX_NEW_MACHINES_PER_DAY = 200;  // machines never seen before
+var MAX_UPDATES_PER_DAY = 3000;      // a registered machine says it is there each time its POS starts
+
 /**
  * Run this once from the editor (choose "setup" at the top, then Run) before deploying. It asks for your
  * permission, remembers which spreadsheet this is, and makes the "Feedback" tab with its headings.
@@ -29,14 +42,15 @@ function setup() {
   var book = SpreadsheetApp.getActiveSpreadsheet();
   PropertiesService.getScriptProperties().setProperty('SHEET_ID', book.getId());
   sheet_();
+  registrations_();
 }
 
 /** Opening the address in a browser shows this, which proves the web app is deployed and open to anyone. */
 function doGet() {
-  return answer_({ ok: true, service: 'Shmesh POS feedback' });
+  return answer_({ ok: true, service: 'Shmesh POS feedback', registrations: true });
 }
 
-/** One feedback from a POS. */
+/** One feedback from a POS, or the registration of a store's server. */
 function doPost(e) {
   try {
     var body = e && e.postData && e.postData.contents;
@@ -49,6 +63,7 @@ function doPost(e) {
       return refuse_('not a feedback message');
     }
     if (!data || typeof data !== 'object' || data.app !== APP_NAME) return refuse_('not a feedback message');
+    if (data.type === REGISTRATION) return register_(data);
 
     var id = text_(data.id, 64, false);
     if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) return refuse_('the feedback has no id');
@@ -69,7 +84,7 @@ function doPost(e) {
       var sheet = sheet_();
       // The POS sends again when it did not get the answer; the row is already there.
       if (has_(sheet, id)) return answer_({ ok: true, duplicate: true });
-      if (!room_()) return later_('the limit for one day has been reached');
+      if (!room_('', MAX_ROWS_PER_DAY)) return later_('the limit for one day has been reached');
 
       sheet.appendRow([
         new Date(),
@@ -94,6 +109,93 @@ function doPost(e) {
     console.error(err);
     return later_('the sheet could not be written');
   }
+}
+
+/**
+ * The registration of a store's server. The machine ID decides: a machine that is not in the tab yet is added,
+ * and the answer says "known": false; a machine that is there has its row brought up to date, and the answer
+ * says "known": true. Either way the answer has "registered": true, which is what the POS waits for.
+ */
+function register_(data) {
+  var machine = text_(data.machine, 40, false).toUpperCase();
+  if (!/^[0-9A-F]{4}(-[0-9A-F]{4}){5}$/.test(machine)) return refuse_('the registration has no machine id');
+  var store = text_(data.store, MAX_NAME, false);
+  if (!store) return refuse_('the registration has no store name');
+  // The POS checks these more closely; here it is enough that they are there.
+  var phone = text_(data.phone, MAX_PHONE, false);
+  if (phone.replace(/[^0-9]/g, '').length < 7) return refuse_('the registration has no phone number');
+  var email = text_(data.email, MAX_EMAIL, false);
+  if (!/^[^@\s]+@[^@\s]+$/.test(email)) return refuse_('the registration has no e-mail address');
+  var basis = text_(data.basis, 8, false).toUpperCase();
+  if (!/^[WFBDR]{1,4}$/.test(basis)) basis = '';
+
+  var details = [
+    machine,
+    safe_(store),
+    safe_(text_(data.address, MAX_ADDRESS, false)),
+    safe_(phone),
+    safe_(email),
+    safe_(text_(data.contact, MAX_NAME, false)),
+    safe_(text_(data.computer, MAX_NAME, false)),
+    safe_(text_(data.register, MAX_NAME, false)),
+    safe_(text_(data.version, 20, false)),
+    safe_(text_(data.windows, MAX_NAME, false)),
+    basis
+  ];
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return later_('the sheet is busy');
+  try {
+    var sheet = registrations_();
+    var now = new Date();
+    var row = machineRow_(sheet, machine);
+    if (row === 0) {
+      if (!room_('NEW_', MAX_NEW_MACHINES_PER_DAY)) return later_('the limit for one day has been reached');
+      sheet.appendRow([now, now].concat(details, [1]));
+      SpreadsheetApp.flush();
+      return answer_({ ok: true, registered: true, known: false });
+    }
+
+    if (!room_('SEEN_', MAX_UPDATES_PER_DAY)) return later_('the limit for one day has been reached');
+    // "First registered" (the first column) stays as it is; everything after it is as the machine says now.
+    var seen = Number(sheet.getRange(row, REGISTRATION_HEADERS.length, 1, 1).getValues()[0][0]) || 1;
+    sheet.getRange(row, 2, 1, REGISTRATION_HEADERS.length - 1).setValues([[now].concat(details, [seen + 1])]);
+    SpreadsheetApp.flush();
+    return answer_({ ok: true, registered: true, known: true });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** The "Registrations" tab, made (with its headings) when it is not there yet. */
+function registrations_() {
+  var book = book_();
+  var sheet = book.getSheetByName(REGISTRATIONS_NAME);
+  if (!sheet) sheet = book.insertSheet(REGISTRATIONS_NAME);
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, REGISTRATION_HEADERS.length).setValues([REGISTRATION_HEADERS]);
+    try {
+      // Only how it looks; a row is written whether or not this works.
+      sheet.getRange(1, 1, 1, REGISTRATION_HEADERS.length).setFontWeight('bold');
+      sheet.setFrozenRows(1);
+      sheet.getRange('A:B').setNumberFormat('yyyy-mm-dd hh:mm');
+      // Plain text, so that a phone number keeps its leading zero or plus sign.
+      sheet.getRange('C:M').setNumberFormat('@');
+      sheet.setColumnWidth(3, 240);
+      sheet.setColumnWidth(5, 320);
+    } catch (looks) {
+      console.warn(looks);
+    }
+  }
+  return sheet;
+}
+
+/** The row this machine ID is in, or 0 when the tab does not have it. */
+function machineRow_(sheet, machine) {
+  var last = sheet.getLastRow();
+  if (last < 2) return 0;
+  var found = sheet.getRange(2, MACHINE_COLUMN, last - 1, 1).createTextFinder(machine).matchEntireCell(true).findNext();
+  return found === null ? 0 : found.getRow();
 }
 
 /** The spreadsheet this script belongs to. */
@@ -137,14 +239,17 @@ function has_(sheet, id) {
   return sheet.getRange(2, HEADERS.length, last - 1, 1).createTextFinder(id).matchEntireCell(true).findNext() !== null;
 }
 
-/** Counts today's rows; false once the day's limit is reached. */
-function room_() {
+/**
+ * Counts today's rows of one kind; false once that kind's limit for the day is reached. The kind is a prefix
+ * for where the count is kept: '' for feedback, 'NEW_' for new machines, 'SEEN_' for machines seen again.
+ */
+function room_(kind, max) {
   var props = PropertiesService.getScriptProperties();
   var today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  var count = props.getProperty('DAY') === today ? Number(props.getProperty('COUNT')) || 0 : 0;
-  if (count >= MAX_ROWS_PER_DAY) return false;
-  props.setProperty('DAY', today);
-  props.setProperty('COUNT', String(count + 1));
+  var count = props.getProperty(kind + 'DAY') === today ? Number(props.getProperty(kind + 'COUNT')) || 0 : 0;
+  if (count >= max) return false;
+  props.setProperty(kind + 'DAY', today);
+  props.setProperty(kind + 'COUNT', String(count + 1));
   return true;
 }
 

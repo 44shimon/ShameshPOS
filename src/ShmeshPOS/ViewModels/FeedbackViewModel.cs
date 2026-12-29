@@ -10,9 +10,10 @@ namespace ShmeshPOS.ViewModels;
 /// <summary>
 /// Send Feedback (F3 menu): whoever is logged in says what kind of feedback it is, writes it, and gives the
 /// phone number and e-mail address they can be answered at (both are required). The store, the register, the
-/// user's name and the POS version go with it; nothing about sales, customers or cards does.
+/// user's name and the POS version go with it; nothing about sales, customers or cards does. The phone number
+/// and e-mail address start as the ones the store registered with.
 /// </summary>
-public partial class FeedbackViewModel(IFeedbackService feedback, ILogger logger) : ObservableObject, IKeyboardHandler
+public partial class FeedbackViewModel(IFeedbackService feedback, ILogger logger, StoreInfo? store = null) : ObservableObject, IKeyboardHandler
 {
     public const string SentText = "Thank you. Your feedback was sent.";
     public const string KeptText =
@@ -30,11 +31,11 @@ public partial class FeedbackViewModel(IFeedbackService feedback, ILogger logger
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSend), nameof(MissingText))]
-    private string _phone = "";
+    private string _phone = store?.Phone ?? "";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSend), nameof(MissingText))]
-    private string _email = "";
+    private string _email = store?.Email ?? "";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSend))]

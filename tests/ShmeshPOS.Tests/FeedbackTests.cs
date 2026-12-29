@@ -100,11 +100,23 @@ internal sealed class FakeGoogleSheet
 
         function __Range(sheet, row, column, rows, columns) { this.sheet = sheet; this.row = row; this.column = column; this.rows = rows; this.columns = columns; }
         __Range.prototype.setValues = function (values) {
+          if (this.row > 1 && !__locked) throw new Error('a row was changed without holding the lock');
           for (var i = 0; i < values.length; i++) {
             while (this.sheet.cells.length < this.row + i) this.sheet.cells.push([]);
-            this.sheet.cells[this.row - 1 + i] = values[i].slice();
+            // Only the cells of the range are written; what is to the left and right of it stays.
+            var cells = this.sheet.cells[this.row - 1 + i];
+            for (var j = 0; j < values[i].length; j++) cells[this.column - 1 + j] = values[i][j];
           }
           return this;
+        };
+        __Range.prototype.getValues = function () {
+          var values = [];
+          for (var i = 0; i < this.rows; i++) {
+            var cells = this.sheet.cells[this.row - 1 + i] || [], line = [];
+            for (var j = 0; j < this.columns; j++) line.push(cells[this.column - 1 + j] === undefined ? '' : cells[this.column - 1 + j]);
+            values.push(line);
+          }
+          return values;
         };
         __Range.prototype.setFontWeight = function () { return this; };
         __Range.prototype.setNumberFormat = function (format) { this.sheet.formats.push(format); return this; };
@@ -117,7 +129,7 @@ internal sealed class FakeGoogleSheet
               for (var i = 0; i < range.rows; i++) for (var j = 0; j < range.columns; j++) {
                 var cell = (range.sheet.cells[range.row - 1 + i] || [])[range.column - 1 + j];
                 var shown = cell === undefined || cell === null ? '' : String(cell).toLowerCase();
-                if (entire ? shown === wanted : shown.indexOf(wanted) >= 0) return {};
+                if (entire ? shown === wanted : shown.indexOf(wanted) >= 0) return { getRow: (function (at) { return function () { return at; }; })(range.row + i) };
               }
               return null;
             }
@@ -197,8 +209,14 @@ internal sealed class FakeGoogleSheet
     public string Text(string expression) => _engine.Evaluate($"String({expression})").AsString();
 
     /// <summary>Every row of the "Feedback" tab, headings first; dates as ISO text.</summary>
-    public string[][] Rows =>
-        JsonSerializer.Deserialize<string[][]>(_engine.Evaluate("JSON.stringify((__sheets['Feedback'] || { cells: [] }).cells)").AsString())!;
+    public string[][] Rows => RowsOf("Feedback");
+
+    /// <summary>Every row of the "Registrations" tab, headings first; dates as ISO text, numbers as text.</summary>
+    public string[][] Registrations => RowsOf("Registrations");
+
+    private string[][] RowsOf(string tab) =>
+        JsonSerializer.Deserialize<string[][]>(_engine.Evaluate(
+            "JSON.stringify((__sheets['" + tab + "'] || { cells: [] }).cells.map(function (row) { return row.map(function (cell) { return typeof cell === 'number' ? String(cell) : cell; }); }))").AsString())!;
 
     /// <summary>As the internet: every request is handed to the script.</summary>
     public FakeWeb AsWeb() => new(body => FakeWeb.Answer(Post(body)));
@@ -897,7 +915,7 @@ public class FeedbackSheetScriptTests : IDisposable
         Assert.Equal(2, _sheet.Rows.Length);
 
         // Opened in a browser, the address says that it is up.
-        Assert.Equal("""{"ok":true,"service":"Shmesh POS feedback"}""", _sheet.Get());
+        Assert.Equal("""{"ok":true,"service":"Shmesh POS feedback","registrations":true}""", _sheet.Get());
     }
 }
 

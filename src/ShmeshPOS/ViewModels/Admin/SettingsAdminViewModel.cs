@@ -10,7 +10,8 @@ using ShmeshPOS.Services;
 namespace ShmeshPOS.ViewModels.Admin;
 
 /// <summary>
-/// Store settings (shared by every register): customer credit limit, receipt text and receipt picture.
+/// Store settings (shared by every register): the store's details (see the Store part of this class), customer
+/// credit limit, receipt text and receipt picture.
 /// Register settings (this machine only): receipt printer, automatic printing and the card terminal (see the
 /// Card part of this class). Plus backups and software updates.
 /// </summary>
@@ -32,8 +33,10 @@ public partial class SettingsAdminViewModel : ObservableObject, IAdminSection
     public SettingsAdminViewModel(ISettingsService settings, IReceiptPrinter printer, IBackupService backups,
         IDialogService dialogs, IFileDialogService files, IUpdateService updates, IApplicationControl app,
         IOptions<PosOptions> options, ILogger<SettingsAdminViewModel> logger,
-        ICardTerminalService? cards = null, ICardKeyStore? cardKeys = null, IOptions<CardOptions>? cardOptions = null)
+        ICardTerminalService? cards = null, ICardKeyStore? cardKeys = null, IOptions<CardOptions>? cardOptions = null,
+        IStoreRegistrationService? store = null)
     {
+        _store = store;
         _cards = cards;
         _cardKeys = cardKeys;
         _allowCardSimulator = cardOptions?.Value.AllowSimulator ?? false;
@@ -122,6 +125,7 @@ public partial class SettingsAdminViewModel : ObservableObject, IAdminSection
             AutoPrint = print.AutoPrint;
             DrawerConnected = print.DrawerConnected;
             await LoadCardAsync();
+            await LoadStoreAsync();
             _saved = Snapshot();
             OnPropertyChanged(nameof(IsDirty));
             RefreshLastBackup();
@@ -166,6 +170,12 @@ public partial class SettingsAdminViewModel : ObservableObject, IAdminSection
             return;
         }
 
+        if (StoreProblem() is { } storeProblem)
+        {
+            ErrorMessage = storeProblem;
+            return;
+        }
+
         IsBusy = true;
         try
         {
@@ -173,6 +183,12 @@ public partial class SettingsAdminViewModel : ObservableObject, IAdminSection
             await _settings.SaveReceiptSettingsAsync(ReceiptText());
             await _settings.SavePrintSettingsAsync(TerminalName, new TerminalPrintSettings(PrinterName(), AutoPrint, DrawerConnected));
             await SaveCardAsync();
+            // After the receipt: a heading that was never written by the store keeps following its details.
+            if (await SaveStoreAsync())
+            {
+                ReceiptHeader = string.Join(Environment.NewLine, (await _settings.GetReceiptSettingsAsync()).Header);
+                _ = SendStoreAsync();
+            }
             DefaultCreditLimitText = limit.ToString("0.00", CultureInfo.CurrentCulture);
             _saved = Snapshot();
             OnPropertyChanged(nameof(IsDirty));
@@ -409,5 +425,5 @@ public partial class SettingsAdminViewModel : ObservableObject, IAdminSection
 
     private string? PrinterName() => Printer == DefaultPrinterLabel || string.IsNullOrWhiteSpace(Printer) ? null : Printer;
 
-    private string Snapshot() => string.Join("|", DefaultCreditLimitText, ReceiptHeader, ReceiptFooter, _logoHash, Printer, AutoPrint, DrawerConnected, CardSnapshot());
+    private string Snapshot() => string.Join("|", DefaultCreditLimitText, ReceiptHeader, ReceiptFooter, _logoHash, Printer, AutoPrint, DrawerConnected, CardSnapshot(), StoreSnapshot());
 }

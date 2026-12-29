@@ -97,6 +97,7 @@ public partial class App : Application, IApplicationControl
         builder.Services.Configure<UpdateOptions>(builder.Configuration.GetSection(UpdateOptions.SectionName));
         builder.Services.Configure<CardOptions>(builder.Configuration.GetSection(CardOptions.SectionName));
         builder.Services.Configure<FeedbackOptions>(builder.Configuration.GetSection(FeedbackOptions.SectionName));
+        builder.Services.Configure<RegistrationOptions>(builder.Configuration.GetSection(RegistrationOptions.SectionName));
 
         var connectionString = builder.Configuration.GetConnectionString(DbConfigurator.ConnectionStringName);
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -150,6 +151,27 @@ public partial class App : Application, IApplicationControl
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<UpdateService>>()));
 
+        // Registering the store: the computer that holds the database is the store's server. It asks for the
+        // store's details once and sends them, with its machine ID, to the registration sheet. The machine ID is
+        // kept machine-wide, so every Windows account on this computer gets the same one.
+        var databaseIsHere = StoreRegistrationService.IsDatabaseOnThisComputer(connectionString);
+        builder.Services.AddSingleton<IMachineCriteriaSource, WindowsMachineCriteria>();
+        builder.Services.AddSingleton<IMachineIdentity>(sp => new MachineIdentity(
+            sp.GetRequiredService<IMachineCriteriaSource>(),
+            Path.Combine(DataDirectory, "machine-id.json"),
+            sp.GetRequiredService<ILogger<MachineIdentity>>()));
+        builder.Services.AddSingleton<IStoreRegistrationService>(sp => new StoreRegistrationService(
+            new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMinutes(3) },
+            sp.GetRequiredService<IDbContextFactory<PosDbContext>>(),
+            sp.GetRequiredService<ISessionService>(),
+            sp.GetRequiredService<IMachineIdentity>(),
+            sp.GetRequiredService<IOptions<PosOptions>>(),
+            sp.GetRequiredService<IOptions<RegistrationOptions>>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<StoreRegistrationService>>(),
+            databaseIsHere));
+        builder.Services.AddHostedService<RegistrationSender>();
+
         // Feedback written on this register waits in the Windows profile of the account that runs the POS until
         // the sheet has it.
         var feedbackDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShmeshPOS", "feedback");
@@ -161,7 +183,8 @@ public partial class App : Application, IApplicationControl
             sp.GetRequiredService<IOptions<FeedbackOptions>>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<ILogger<FeedbackService>>(),
-            feedbackDirectory));
+            feedbackDirectory,
+            sp.GetRequiredService<IStoreRegistrationService>()));
         builder.Services.AddHostedService<FeedbackSender>();
 
         // UI

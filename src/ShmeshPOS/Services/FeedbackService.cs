@@ -107,7 +107,8 @@ public partial class FeedbackService(
     IOptions<FeedbackOptions> options,
     TimeProvider clock,
     ILogger<FeedbackService> logger,
-    string outboxDirectory) : IFeedbackService
+    string outboxDirectory,
+    IStoreRegistrationService? store = null) : IFeedbackService
 {
     public const int MaxMessageLength = 2000;
     public const int MaxPhoneLength = 30;
@@ -372,9 +373,14 @@ public partial class FeedbackService(
         return Outcome.NotNow;
     }
 
-    /// <summary>The name the store prints on its receipts, or the one in this register's settings file.</summary>
+    /// <summary>
+    /// The name the store registered. A store that has not registered yet: the name it prints on its receipts,
+    /// or the one in this register's settings file.
+    /// </summary>
     private async Task<string> StoreNameAsync(CancellationToken cancellationToken)
     {
+        if (store?.Current is { Name.Length: > 0 } registered) return Cut(registered.Name);
+
         var fromReceipt = "";
         try
         {
@@ -471,7 +477,7 @@ public partial class FeedbackService(
     private static partial Regex EmailShape();
 
     /// <summary>Trimmed, with control characters removed; line breaks are kept only where asked.</summary>
-    private static string Tidy(string? text, bool keepLines)
+    internal static string Tidy(string? text, bool keepLines)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
         var builder = new StringBuilder(text.Length);

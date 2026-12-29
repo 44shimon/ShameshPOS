@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using ShmeshPOS.Infrastructure;
 using ShmeshPOS.ViewModels;
@@ -16,7 +17,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = _viewModel = viewModel;
-        Title = options.StoreName;
+        // The store's name, which changes when the store registers or its details are changed in Settings.
+        SetBinding(TitleProperty, new Binding(nameof(MainWindowViewModel.Title)));
 
         _kioskMode = options.FullScreen;
         if (_kioskMode)

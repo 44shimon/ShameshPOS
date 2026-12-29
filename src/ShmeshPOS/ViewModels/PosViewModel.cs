@@ -27,6 +27,8 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
     private readonly IApplicationControl _app;
     private readonly ICardTerminalService? _cardTerminal;
     private readonly IFeedbackService? _feedbackService;
+    private readonly IStoreRegistrationService? _store;
+    private readonly IOptions<PosOptions> _options;
     private readonly ILogger<PosViewModel> _logger;
     private readonly DispatcherTimer _clockTimer;
 
@@ -47,8 +49,11 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         IOptions<PosOptions> options,
         ILogger<PosViewModel> logger,
         ICardTerminalService? cardTerminal = null,
-        IFeedbackService? feedback = null)
+        IFeedbackService? feedback = null,
+        IStoreRegistrationService? store = null)
     {
+        _store = store;
+        _options = options;
         _cardTerminal = cardTerminal;
         _feedbackService = feedback;
         _products = products;
@@ -65,7 +70,6 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         _app = app;
         _logger = logger;
 
-        StoreName = options.Value.StoreName;
         TerminalName = options.Value.TerminalName;
         CashierName = session.CurrentUser?.DisplayName ?? "";
 
@@ -77,7 +81,11 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
         _clockTimer.Start();
     }
 
-    public string StoreName { get; }
+    /// <summary>The store's name as registered (until then, the one in this register's settings file).</summary>
+    public string StoreName => _options.Value.StoreName;
+
+    /// <summary>The name is shown again: it may have been changed in Settings.</summary>
+    public void RefreshStoreName() => OnPropertyChanged(nameof(StoreName));
     public string TerminalName { get; }
     public string CashierName { get; }
     public DateTime Now => DateTime.Now;
@@ -469,7 +477,8 @@ public partial class PosViewModel : ObservableObject, IKeyboardHandler, IDisposa
     {
         if (Feedback is not null || _feedbackService is not { IsAvailable: true }) return Task.CompletedTask;
 
-        var form = new FeedbackViewModel(_feedbackService, _logger);
+        // The store's own phone number and e-mail address are filled in; whoever writes can change them.
+        var form = new FeedbackViewModel(_feedbackService, _logger, _store?.Current);
         form.Closed += async (_, result) =>
         {
             Feedback = null;

@@ -60,7 +60,7 @@ Alternatively omit `Password` from the connection string and use a PostgreSQL
 | Key | Default | Meaning |
 |---|---|---|
 | `ConnectionStrings:ShmeshPos` | localhost / shmesh_pos | PostgreSQL connection |
-| `Pos:StoreName` | `Shmesh POS` | Shown on the login and sale screens and printed on reports |
+| `Pos:StoreName` | `Shmesh POS` | Shown on the login and sale screens and printed on reports until the store has registered; after that the registered name is used |
 | `Pos:TerminalName` | machine name | Stored on each sale |
 | `Pos:FullScreen` | `false` | `true`: borderless kiosk window, Alt+F4 blocked, admin exits via F3 → Exit. `false`: normal window |
 | `Pos:Culture` | `en-US` | Currency formatting |
@@ -76,6 +76,9 @@ Alternatively omit `Password` from the connection string and use a PostgreSQL
 | `Card:BridgePath` | *(empty)* | Full path of `ShmeshPOS.CardBridge.exe` if it is not in the `CardBridge` folder next to the POS |
 | `Feedback:Url` | built in | Where **Send Feedback** sends to: the web address of the feedback sheet (must start with `https://`). `""` turns feedback off on this register |
 | `Feedback:RetryMinutes` | `15` | How often feedback that could not be sent is tried again |
+| `Registration:Url` | built in | Where the store's registration is sent: the same web address as the feedback sheet. `""` turns registration off on this computer: nothing is asked and nothing is sent |
+| `Registration:RetryMinutes` | `30` | How often a registration that has not reached the sheet is tried again, and changed store details are looked for |
+| `Registration:Server` | *(not set)* | `true` or `false` to say outright whether this computer is the store's server. Not set: it is when the database is on this computer |
 
 Logs: `%ProgramData%\ShmeshPOS\logs\shmeshpos-YYYYMMDD.log` (60 days kept). PINs are never logged.
 
@@ -419,8 +422,8 @@ accepted, and neither is a number with words beside it. An extension can follow 
 `#12`). A number in another country is written with `+` and the country code (`+972 50-555-0100`). The POS
 cannot know whether the number is really the writer's; it only keeps out the ones that cannot be anyone's.
 
-- **What is sent:** the message, its kind, the phone number, the e-mail address, the store's name (the first line of the receipt
-  heading, or `Pos:StoreName`), the register's name, the user's name, the POS version and when it was written.
+- **What is sent:** the message, its kind, the phone number, the e-mail address, the store's name (the registered name; for a
+  store that has not registered, the first line of the receipt heading, or `Pos:StoreName`), the register's name, the user's name, the POS version and when it was written.
   Nothing about sales, customers or cards is sent, and the words are not written to the log.
 - **Where it goes:** one Google Sheet, one row for each feedback. The script behind the sheet and the one-time
   setup are in [`scripts\feedback-sheet`](scripts/feedback-sheet/README.md).
@@ -433,6 +436,42 @@ cannot know whether the number is really the writer's; it only keeps out the one
   `appsettings.json` can name another one with `Feedback:Url`, or `""` to take **Send Feedback** out of the
   menu on that register. Registers behind an internet filter must be allowed to reach `script.google.com` and
   `script.googleusercontent.com`.
+
+## Registering the store (since 0.5.3)
+
+Every store that runs Shmesh POS tells the makers whose store it is, once.
+
+- **When it is asked.** The first time version 0.5.3 or later starts on the store's **server** (the computer
+  that holds the database), the POS shows **Register this store** before the login screen and asks for the
+  store's name, address, phone number, e-mail address and a person to contact. All five are needed, the phone
+  number and e-mail address are checked the same way as on the feedback form, and the form says what is still
+  missing. There is no way past the screen into the POS without filling it in; **Exit** closes the POS, which
+  asks again the next time it starts. Computers installed as *Register only* never ask: they read the store's
+  details from the database.
+- **Where the details are used.** They are kept once, in the database, for every register. The store's name is
+  what the window title, the login screen, the sale screen and the reports show. A receipt heading the store
+  has not written itself is made from the name, address and phone number (a heading saved in Settings stays
+  as it is). Feedback carries the registered name, and the feedback form starts with the store's phone number
+  and e-mail address filled in.
+- **Changing them.** An administrator changes the details in **Administration → Settings → Store details**,
+  on any register. The card also shows this computer's machine ID and whether the registration has arrived.
+- **The machine ID.** Each computer gets an ID like `3F9A-17C2-0B4D-99E1-A2C3-5D7F`. It is a fingerprint made
+  from a combination of criteria: the identifier Windows gave the installation, the identifier in the
+  computer's firmware, the motherboard's serial number and the serial number of the system disk. Only the
+  fingerprint leaves the computer; the serial numbers themselves are never sent, logged or stored. Reinstalling
+  the POS gives the same ID. One replaced part (a new disk, say) or one value Windows will not give on some day
+  does not change it. Windows installed afresh, or another computer, is a new machine. A computer that gives
+  none of the four (some virtual machines) gets a made-up ID kept in `%ProgramData%\ShmeshPOS\machine-id.json`.
+- **What is sent, and where.** The store's details, the machine ID and which criteria it was made from, the
+  computer's name, the register's name, the Windows version and the POS version go to the **Registrations**
+  tab of the same Google Sheet that collects feedback (see [`scripts\feedback-sheet`](scripts/feedback-sheet/README.md)).
+  Nothing about sales, customers, users or cards is sent. The sheet compares the machine ID with the ones it
+  has: a machine it does not know gets a new row, and a machine it knows has its row brought up to date. The
+  server sends once after every start (so the sheet shows the version in use and when the machine was last
+  seen) and again when the details were changed.
+- **It never stops a sale.** No answer from the sheet locks or unlocks anything. Without internet, or while
+  the sheet's script does not take registrations yet, the details are saved and the POS opens; the server
+  sends them again half a minute after each start and then every 30 minutes until the sheet has them.
 
 ## Customer accounts
 

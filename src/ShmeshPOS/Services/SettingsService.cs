@@ -75,12 +75,19 @@ public class SettingsService(
     public async Task<ReceiptSettings> GetReceiptSettingsAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var values = await ReadAsync(db, [ReceiptHeaderKey, ReceiptFooterKey, ReceiptLogoKey], cancellationToken);
+        var values = await ReadAsync(db, [ReceiptHeaderKey, ReceiptFooterKey, ReceiptLogoKey, .. StoreKeys.Details], cancellationToken);
         return new ReceiptSettings(
-            values.TryGetValue(ReceiptHeaderKey, out var header) ? SplitLines(header) : ["Shmesh POS"],
+            values.TryGetValue(ReceiptHeaderKey, out var header) ? SplitLines(header) : DefaultHeader(StoreKeys.Read(values)),
             values.TryGetValue(ReceiptFooterKey, out var footer) ? SplitLines(footer) : ["Thank you!"],
             values.TryGetValue(ReceiptLogoKey, out var logo) ? DecodeLogo(logo) : null);
     }
+
+    /// <summary>
+    /// The heading of a store that has never written its own: the name, address and phone number it registered
+    /// with. Once a heading is saved in Settings (even an empty one, to print only the picture) that is what prints.
+    /// </summary>
+    private static IReadOnlyList<string> DefaultHeader(StoreInfo? store) =>
+        store is null ? [StoreInfo.PlaceholderName] : [store.Name, .. store.AddressLines, .. store.Phone.Length > 0 ? [store.Phone] : Array.Empty<string>()];
 
     private byte[]? DecodeLogo(string value)
     {
@@ -107,7 +114,11 @@ public class SettingsService(
             throw new PosException("The receipt picture could not be saved. Choose the picture again.");
 
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        await WriteAsync(db, ReceiptHeaderKey, string.Join("\n", header), cancellationToken);
+        // A store that never wrote its own heading keeps getting the one made from its registered details
+        // (so a later change to those shows on receipts) until the heading it saves is a different one.
+        var existing = await ReadAsync(db, [ReceiptHeaderKey, .. StoreKeys.Details], cancellationToken);
+        if (existing.ContainsKey(ReceiptHeaderKey) || !header.SequenceEqual(DefaultHeader(StoreKeys.Read(existing))))
+            await WriteAsync(db, ReceiptHeaderKey, string.Join("\n", header), cancellationToken);
         await WriteAsync(db, ReceiptFooterKey, string.Join("\n", footer), cancellationToken);
         await WriteAsync(db, ReceiptLogoKey, logo is null ? "" : Convert.ToBase64String(logo), cancellationToken);
         await db.SaveChangesAsync(cancellationToken);

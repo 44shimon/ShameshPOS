@@ -425,12 +425,73 @@ public class AdminScreenTests : PostgresTestBase
             menu.Open([.. all.Take(count).Select(item => new MenuItemViewModel(item.Shortcut, item.Label, () => Task.CompletedTask))]);
             return menu;
         }
+        // Register the store: the screen as the store's server first shows it, filled in, and with a problem.
+        // Then Settings with the store's details, where an administrator changes them later.
+        var registerEmptyVm = new RegistrationViewModel(new FakeStoreRegistration(), new CountingApp(), NullLogger.Instance);
+        var registerFilledVm = new RegistrationViewModel(new FakeStoreRegistration { SuggestedDetails = StoreInfo.Empty with { Name = "Corner Canteen" } }, new CountingApp(), NullLogger.Instance)
+        {
+            Address = "12 Main Street\r\nBrooklyn, NY 11211", Phone = "718-555-0100", Email = "office@example.com", Contact = "Leah K",
+        };
+        var registerProblemVm = new RegistrationViewModel(
+            new FakeStoreRegistration { SaveFailure = new InvalidOperationException("the database is not answering") }, new CountingApp(), NullLogger.Instance)
+        {
+            Name = "Corner Canteen", Address = "12 Main Street\r\nBrooklyn, NY 11211", Phone = "718-555-0100", Email = "office@example.com", Contact = "Leah K",
+        };
+        await registerProblemVm.RegisterCommand.ExecuteAsync(null);
+        Assert.NotNull(registerProblemVm.ErrorMessage);
+
+        var storeWeb = new FakeWeb(_ => FakeWeb.Answer("""{"ok":true,"registered":true,"known":false}"""));
+        var storePos = Options.Create(new PosOptions { TerminalName = "TEST-1" });
+        var registration = new StoreRegistrationService(new System.Net.Http.HttpClient(storeWeb), DbFactory, Session, new FixedMachine(), storePos,
+            Options.Create(new RegistrationOptions { Url = SampleStore.Address }), TimeProvider.System, NullLogger<StoreRegistrationService>.Instance, databaseIsHere: true);
+        var storeSettingsVm = new SettingsAdminViewModel(settings, new NoPrinter(), backups, dialogs, files, updates, app, options,
+            NullLogger<SettingsAdminViewModel>.Instance, cards, cardKeys, cardOptions, registration);
+        await storeSettingsVm.InitializeAsync();
+        Assert.False(settingsVm.HasStoreDetails); // a build without registration shows no such section
+        Assert.True(storeSettingsVm.HasStoreDetails);
+        Assert.Equal(FixedMachine.DefaultId, storeSettingsVm.MachineId);
+        Assert.Equal("This store is not registered yet.", storeSettingsVm.RegistrationText);
+        Assert.False(storeSettingsVm.IsDirty);
+
+        // A store that has not registered can still save its other settings.
+        await storeSettingsVm.SaveCommand.ExecuteAsync(null);
+        Assert.Null(storeSettingsVm.ErrorMessage);
+        Assert.Null(registration.Current);
+
+        // Half-filled details are not saved, and neither is anything else on the screen.
+        storeSettingsVm.StoreName = "Corner Canteen";
+        Assert.True(storeSettingsVm.IsDirty);
+        await storeSettingsVm.SaveCommand.ExecuteAsync(null);
+        Assert.StartsWith("Store details — still needed: the store's address;", storeSettingsVm.ErrorMessage);
+        Assert.Null(registration.Current);
+
+        storeSettingsVm.StoreAddress = "12 Main Street\r\nBrooklyn, NY 11211";
+        storeSettingsVm.StorePhone = "718-555-0100";
+        storeSettingsVm.StoreEmail = "office@example.com";
+        storeSettingsVm.StoreContact = "Leah K";
+        await storeSettingsVm.SaveCommand.ExecuteAsync(null);
+        Assert.Null(storeSettingsVm.ErrorMessage);
+        Assert.Equal("Settings saved.", storeSettingsVm.StatusMessage);
+        Assert.False(storeSettingsVm.IsDirty);
+        Assert.Equal(SampleStore.Details, registration.Current);
+        Assert.Equal("Corner Canteen", storePos.Value.StoreName);
+        // This is the store's server, so the change is sent without holding the screen up.
+        for (var wait = 0; wait < 100 && !storeSettingsVm.RegistrationText.StartsWith("Registered with Shmesh POS."); wait++) await Task.Delay(50);
+        Assert.StartsWith("Registered with Shmesh POS. Last confirmed ", storeSettingsVm.RegistrationText);
+        Assert.Single(storeWeb.Requests);
+
+        // Saving again without a change sends nothing.
+        await storeSettingsVm.SaveCommand.ExecuteAsync(null);
+        await Task.Delay(200);
+        Assert.Single(storeWeb.Requests);
+
         // The heights are read on the thread that draws the screens, each while the next screen is being made.
         static double CardHeight(System.Windows.Controls.UserControl view) =>
             ((FrameworkElement)((System.Windows.Controls.Panel)view.Content).Children[0]).ActualHeight;
         Views.MenuView? menuTen = null, menuEleven = null;
         Views.FeedbackView? feedbackFilled = null, feedbackEverything = null;
-        double menuTenHeight = 0, menuElevenHeight = 0, feedbackHeight = 0, feedbackEverythingHeight = 0;
+        Views.RegistrationView? registerEmpty = null, registerProblem = null;
+        double menuTenHeight = 0, menuElevenHeight = 0, feedbackHeight = 0, feedbackEverythingHeight = 0, registerHeight = 0, registerProblemHeight = 0;
 
         var bindingErrors = RenderScreens(
             ("menu-ten", () => menuTen = new Views.MenuView { DataContext = MenuWith(10) }),
@@ -455,6 +516,18 @@ public class AdminScreenTests : PostgresTestBase
                 feedbackEverythingHeight = CardHeight(feedbackEverything!);
                 return new Views.FeedbackView { DataContext = feedbackSendingVm };
             }),
+            ("registration", () => registerEmpty = new Views.RegistrationView { DataContext = registerEmptyVm }),
+            ("registration-filled", () =>
+            {
+                registerHeight = CardHeight(registerEmpty!);
+                return new Views.RegistrationView { DataContext = registerFilledVm };
+            }),
+            ("registration-problem", () => registerProblem = new Views.RegistrationView { DataContext = registerProblemVm }),
+            ("settings-store", () =>
+            {
+                registerProblemHeight = CardHeight(registerProblem!);
+                return new SettingsAdminView { DataContext = storeSettingsVm };
+            }),
             ("products", () => new ProductsAdminView { DataContext = products }),
             ("products-bulk", () => new BulkEditView { DataContext = freshProductBulk }),
             ("customers", () => new CustomersAdminView { DataContext = customers }),
@@ -477,6 +550,9 @@ public class AdminScreenTests : PostgresTestBase
         Assert.InRange(menuElevenHeight, 600, menuTenHeight);
         Assert.InRange(feedbackHeight, 300, 650);
         Assert.InRange(feedbackEverythingHeight, 300, 650);
+        // The registration screen too, with nothing filled in (the longest "still needed") and with a problem shown.
+        Assert.InRange(registerHeight, 300, 650);
+        Assert.InRange(registerProblemHeight, 300, 650);
 
         // From the Settings screen: a line that has to be settled cannot just be marked as checked; the
         // administrator says that the money went back, which closes that charge too.

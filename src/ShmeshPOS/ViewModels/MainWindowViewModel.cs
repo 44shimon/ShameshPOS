@@ -17,15 +17,22 @@ public partial class MainWindowViewModel(
     IDatabaseInitializer databaseInitializer,
     IProductService products,
     IApplicationControl app,
+    IStoreRegistrationService registration,
+    Microsoft.Extensions.Options.IOptions<PosOptions> options,
     ILogger<MainWindowViewModel> logger) : ObservableObject, IKeyboardHandler
 {
     [ObservableProperty]
     private object? _currentView;
 
+    /// <summary>The window's title: the store's name, as registered.</summary>
+    [ObservableProperty]
+    private string _title = options.Value.StoreName;
+
     public DialogService Dialogs { get; } = dialogs;
 
     public async Task StartAsync()
     {
+        registration.Changed += (_, _) => Title = options.Value.StoreName;
         var startup = new StartupViewModel(app);
         startup.RetryRequested += async (_, _) => await InitializeAsync(startup);
         CurrentView = startup;
@@ -38,7 +45,10 @@ public partial class MainWindowViewModel(
         {
             startup.Status = "Connecting to database…";
             await databaseInitializer.InitializeAsync();
-            ShowLogin();
+            if (await NeedsRegistrationAsync())
+                ShowRegistration();
+            else
+                ShowLogin();
         }
         catch (PosException ex)
         {
@@ -49,6 +59,50 @@ public partial class MainWindowViewModel(
         {
             logger.LogError(ex, "Could not connect to or initialise the database");
             startup.ErrorMessage = "Unable to connect to the Shmesh POS database.\nCheck that the server is running and the network is connected, then press Retry.";
+        }
+    }
+
+    /// <summary>
+    /// Reads the store's details (every screen shows the registered name from here on) and says whether this
+    /// computer still has to ask for them. Whatever goes wrong here, the POS opens: registering never stands
+    /// in the way of selling.
+    /// </summary>
+    private async Task<bool> NeedsRegistrationAsync()
+    {
+        try
+        {
+            await registration.RefreshAsync();
+            return await registration.NeedsRegistrationAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "The store's details could not be read; the POS opens without them");
+            return false;
+        }
+    }
+
+    /// <summary>The store's server, the first time: ask whose store this is before anyone logs in.</summary>
+    private void ShowRegistration()
+    {
+        var form = new RegistrationViewModel(registration, app, logger);
+        form.Completed += async (_, message) =>
+        {
+            await Dialogs.ShowMessageAsync("Store Registered", message);
+            ShowLogin();
+        };
+        CurrentView = form;
+    }
+
+    /// <summary>The store's details may have been changed on another register since this one last looked.</summary>
+    private async Task RefreshStoreAsync()
+    {
+        try
+        {
+            await registration.RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The store's details could not be read again; the ones from before are kept");
         }
     }
 
@@ -67,6 +121,7 @@ public partial class MainWindowViewModel(
         {
             // Reload the catalog on every login so price and product changes are picked up.
             login.IsBusy = true;
+            await RefreshStoreAsync();
             await products.LoadAsync();
         }
         catch (Exception ex)
@@ -107,6 +162,8 @@ public partial class MainWindowViewModel(
                 logger.LogError(ex, "Failed to reload catalog after administration");
                 await Dialogs.ShowMessageAsync("Products Not Refreshed", "Changes were saved, but the register could not reload products.\nLog out and back in to see them.");
             }
+            // The store's name may have been changed in Settings.
+            pos.RefreshStoreName();
             CurrentView = pos;
         };
         CurrentView = admin;

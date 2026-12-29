@@ -110,6 +110,53 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="2">
+                    <!-- Store details (every register) -->
+                    <Border Style="{StaticResource Card}" CornerRadius="12" Padding="24,20" Margin="0,0,0,20"
+                            Visibility="{Binding HasStoreDetails, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <TextBlock Text="Store details" FontSize="19" FontWeight="Bold" Foreground="{StaticResource TextBrush}" />
+                            <TextBlock Style="{StaticResource FormHint}" FontSize="14" Margin="0,4,0,14"
+                                       Text="What the store registered with. Every register shows this name, and a receipt heading you have not written yourself is made from these details." />
+
+                            <TextBlock Text="STORE NAME" Style="{StaticResource FormLabel}" />
+                            <TextBox x:Name="StoreNameInput" Style="{StaticResource FormBox}" MaxLength="{Binding MaxStoreNameLength}"
+                                     Text="{Binding StoreName, UpdateSourceTrigger=PropertyChanged}" />
+
+                            <TextBlock Text="ADDRESS (street, then city, state and ZIP code)" Style="{StaticResource FormLabel}" Margin="0,12,0,5" />
+                            <TextBox x:Name="StoreAddressInput" Style="{StaticResource MultiLineBox}" Height="66" FontFamily="Segoe UI" FontSize="17"
+                                     TextWrapping="Wrap" MaxLength="{Binding MaxStoreAddressLength}"
+                                     Text="{Binding StoreAddress, UpdateSourceTrigger=PropertyChanged}" />
+
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="5*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="8*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="PHONE NUMBER" Style="{StaticResource FormLabel}" />
+                                    <TextBox x:Name="StorePhoneInput" Style="{StaticResource FormBox}" MaxLength="{Binding MaxStorePhoneLength}"
+                                             Text="{Binding StorePhone, UpdateSourceTrigger=PropertyChanged}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="E-MAIL ADDRESS" Style="{StaticResource FormLabel}" />
+                                    <TextBox x:Name="StoreEmailInput" Style="{StaticResource FormBox}" MaxLength="{Binding MaxStoreEmailLength}"
+                                             Text="{Binding StoreEmail, UpdateSourceTrigger=PropertyChanged}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <TextBlock Text="PERSON TO CONTACT (owner or manager)" Style="{StaticResource FormLabel}" Margin="0,12,0,5" />
+                            <TextBox x:Name="StoreContactInput" Style="{StaticResource FormBox}" MaxLength="{Binding MaxStoreContactLength}"
+                                     Text="{Binding StoreContact, UpdateSourceTrigger=PropertyChanged}" />
+
+                            <Border Height="1" Background="{StaticResource BorderBrush}" Margin="0,16,0,12" />
+                            <TextBlock FontSize="14" Foreground="{StaticResource MutedTextBrush}">
+                                <Run Text="This computer's machine ID: " /><Run x:Name="SettingsMachineId" Text="{Binding MachineId, Mode=OneWay}" FontFamily="Consolas, Courier New" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" />
+                            </TextBlock>
+                            <TextBlock x:Name="RegistrationStatusText" Text="{Binding RegistrationText}" Style="{StaticResource FormHint}" FontSize="14" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- Customer accounts -->
                     <Border Style="{StaticResource Card}" CornerRadius="12" Padding="24,20" Margin="0,0,0,20">
                         <StackPanel>
