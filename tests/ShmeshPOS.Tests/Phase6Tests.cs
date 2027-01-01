@@ -83,7 +83,8 @@ public class HeldSaleAndRefundTests : PostgresTestBase
         var sale = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 4)], account.Id, null, noa.Id)); // owes 8.00
 
         var found = await Refunds().FindSaleAsync(sale.ReceiptNumber);
-        var refund = await Refunds().RefundAsync(new RefundRequest(found.SaleId, [new(found.Lines[0].SaleItemId, 1)], account.Id, null));
+        var refund = await Refunds().RefundAsync(
+            new RefundRequest(found.SaleId, [new(found.Lines[0].SaleItemId, 1)], account.Id, null, CustomerId: found.CustomerId));
 
         Assert.Equal(6.00m, refund.CustomerBalance);
         await using var db = DbFactory.CreateDbContext();

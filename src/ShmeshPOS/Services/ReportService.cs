@@ -210,12 +210,14 @@ public class ReportService(IDbContextFactory<PosDbContext> dbFactory, ISessionSe
             {
                 s.Id, s.ReceiptNumber, s.CreatedAt, Cashier = s.Cashier!.DisplayName, Customer = s.Customer!.Name,
                 s.Total, s.TerminalName, Methods = s.Payments.Select(p => p.PaymentMethod!.Name).ToList(),
-                OnAnAccount = db.CustomerTransactions.Any(t => t.SaleId == s.Id || (t.Refund != null && t.Refund.OriginalSaleId == s.Id)),
             })
             .ToListAsync(cancellationToken);
+        // Only a sale that has a customer can be on that customer's account.
+        var onAnAccount = await CustomerLedger.SalesOnAnAccountAsync(
+            db, rows.Where(r => r.Customer is not null).Select(r => r.Id).ToList(), cancellationToken);
 
         return rows.Select(r => new SaleListItem(r.Id, r.ReceiptNumber, ToLocal(r.CreatedAt), r.Cashier, r.Customer, r.Total,
-            string.Join(", ", r.Methods.Distinct()), r.TerminalName, r.OnAnAccount)).ToList();
+            string.Join(", ", r.Methods.Distinct()), r.TerminalName, onAnAccount.Contains(r.Id))).ToList();
     }
 
     public async Task<ReceiptData> GetReceiptAsync(long saleId, CancellationToken cancellationToken = default)

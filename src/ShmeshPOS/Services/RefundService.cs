@@ -55,7 +55,12 @@ public sealed record ReturnableSale(
 public sealed record RefundLineRequest(long SaleItemId, int Quantity);
 
 /// <param name="Restock">Put the returned items back into stock (for products whose stock is tracked).</param>
-public sealed record RefundRequest(long SaleId, IReadOnlyList<RefundLineRequest> Lines, int PaymentMethodId, string? Reason, bool Restock = true);
+/// <param name="CustomerId">
+/// The customer the sale had when it was looked up (<see cref="ReturnableSale.CustomerId"/>). A refund to an account
+/// goes to that customer or is refused: Reports can change a finished sale's customer in the meantime.
+/// </param>
+public sealed record RefundRequest(
+    long SaleId, IReadOnlyList<RefundLineRequest> Lines, int PaymentMethodId, string? Reason, bool Restock = true, int? CustomerId = null);
 
 /// <param name="CardLabel">The card the money was sent back to through the POS; null when it was not (cash, account, or a card refunded by hand).</param>
 public sealed record CompletedRefund(
@@ -152,6 +157,12 @@ public class RefundService(
             {
                 if (sale.CustomerId is not { } customerId)
                     throw new PosException("This sale has no customer, so it can't be refunded to an account.");
+                // The sale is locked, so its customer is settled now. It may not be the one the cashier was
+                // shown: Add Customer in Reports can have changed it since the receipt was looked up.
+                if (request.CustomerId != customerId)
+                    throw new PosException(
+                        $"The customer of receipt {sale.ReceiptNumber} was changed after it was looked up, so nothing was refunded.\n" +
+                        "Go back and look the receipt up again.");
                 customer = await CustomerLedger.LockAsync(db, customerId, cancellationToken);
             }
 

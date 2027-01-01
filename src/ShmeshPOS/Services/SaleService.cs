@@ -252,9 +252,7 @@ public class SaleService(
                 previousName = await db.Customers.Where(c => c.Id == previousId).Select(c => c.Name).FirstOrDefaultAsync(cancellationToken);
                 // An account's history names the sale it charged (or the refund it was credited with). Moving the
                 // sale to someone else would leave that history, and the balance, pointing at another customer's sale.
-                var onAnAccount = await db.CustomerTransactions.AnyAsync(
-                    t => t.SaleId == sale.Id || (t.Refund != null && t.Refund.OriginalSaleId == sale.Id), cancellationToken);
-                if (onAnAccount)
+                if ((await CustomerLedger.SalesOnAnAccountAsync(db, [sale.Id], cancellationToken)).Count > 0)
                     throw new PosException(
                         $"Receipt {sale.ReceiptNumber} was charged or refunded to {previousName ?? "a customer"}'s account, so its customer cannot be changed.");
             }

@@ -292,6 +292,30 @@ public static class CustomerLedger
         return rows.SingleOrDefault() ?? throw new PosException("That customer account no longer exists.");
     }
 
+    /// <summary>
+    /// Which of these sales are on an account: charged to one, or with a refund that was credited to one. Such a
+    /// sale keeps its customer, because that account's history points at it. Asked as two look-ups, each by an
+    /// index (the history's sale, and the refunds of a sale), so the cost follows the sales asked about and not
+    /// the length of the history.
+    /// </summary>
+    public static async Task<HashSet<long>> SalesOnAnAccountAsync(PosDbContext db, IReadOnlyCollection<long> saleIds, CancellationToken ct)
+    {
+        if (saleIds.Count == 0) return [];
+        var ids = saleIds as List<long> ?? [.. saleIds];
+
+        var charged = await db.CustomerTransactions.AsNoTracking()
+            .Where(t => t.SaleId != null && ids.Contains(t.SaleId.Value))
+            .Select(t => t.SaleId!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+        var refunded = await db.Refunds.AsNoTracking()
+            .Where(r => ids.Contains(r.OriginalSaleId) && db.CustomerTransactions.Any(t => t.RefundId == r.Id))
+            .Select(r => r.OriginalSaleId)
+            .Distinct()
+            .ToListAsync(ct);
+        return [.. charged, .. refunded];
+    }
+
     /// <summary>Applies <paramref name="amount"/> to the balance and returns the matching history entry (not yet added to the context).</summary>
     public static CustomerTransaction Post(Customer customer, CustomerTransactionType type, decimal amount, int userId, string terminal, DateTime now)
     {

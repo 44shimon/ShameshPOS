@@ -278,6 +278,9 @@ path; `.05` does the same for a refund or take-back of that amount). Receipts sa
     points at the sale. The button is grey and the reason is written above it.
   - Once a sale has a customer, a return of it can be refunded to that customer's account (Returns), the same
     as for a customer added at the register.
+  - A refund to an account goes to the customer the Returns screen showed. If the sale's customer was changed
+    here after the receipt was looked up there, the refund is refused with nothing refunded, and the cashier
+    looks the receipt up again (since 0.5.5; before that it went to the new customer without a word).
   - Every change is written to the log with the receipt number, the customer and the user.
 - **Shifts:** every shift opened in the period, per register, with float, expected and counted cash and
   over/short (short in red). Click one to see its report and **Print Shift Report**. An open shift shows its
@@ -626,3 +629,4 @@ Version 0.4.0 added the Cardknox card terminal. Version 0.4.1 added Cardknox's p
 without a terminal (typed cards and USB swipers). Version 0.5.0 added Send Feedback, which collects what the
 people at the registers write in a Google Sheet. Version 0.5.1 made the feedback form take only a phone number
 that a telephone can have. Version 0.5.2 added Add Customer in Reports, which gives a finished sale its customer.
+Version 0.5.5 made a refund to an account go only to the customer the Returns screen showed.

@@ -127,7 +127,7 @@ public class SaleCustomerTests : PostgresTestBase
         // Once the sale has a customer, a return can be credited to that account, as for a customer added at the register.
         await Sales().SetCustomerAsync(sale.SaleId, noa.Id);
         var found = await Refunds().FindSaleAsync(sale.ReceiptNumber);
-        await Refunds().RefundAsync(new RefundRequest(found.SaleId, [new(found.Lines[0].SaleItemId, 1)], account.Id, null));
+        await Refunds().RefundAsync(new RefundRequest(found.SaleId, [new(found.Lines[0].SaleItemId, 1)], account.Id, null, CustomerId: found.CustomerId));
         Assert.Equal(-2.00m, await BalanceAsync(noa.Id));
 
         // From then on her account's history points at this sale, so the sale stays hers.
@@ -250,7 +250,7 @@ public class SaleCustomerTests : PostgresTestBase
 
         // Meanwhile, on another register, one item is returned and credited to Noa's account.
         var found = await Refunds().FindSaleAsync(sale.ReceiptNumber);
-        await Refunds().RefundAsync(new RefundRequest(found.SaleId, [new(found.Lines[0].SaleItemId, 1)], account.Id, null));
+        await Refunds().RefundAsync(new RefundRequest(found.SaleId, [new(found.Lines[0].SaleItemId, 1)], account.Id, null, CustomerId: found.CustomerId));
 
         var search = screen.CustomerPicker!;
         search.ChooseCommand.Execute(search.Results.Single(r => r.Account.Name == "Dana"));
@@ -262,5 +262,147 @@ public class SaleCustomerTests : PostgresTestBase
         Assert.Equal(noa.Id, (await SaleAsync(sale.SaleId)).CustomerId);
         Assert.Equal(0m, await BalanceAsync(dana.Id));
         Assert.False(screen.IsBusy);
+    }
+
+    [PostgresFact]
+    public async Task A_refund_to_an_account_goes_to_the_customer_the_cashier_was_shown_or_nowhere()
+    {
+        var (coke, cash, account) = await FixturesAsync();
+        var noa = await NewCustomerAsync("Noa");
+        var dana = await NewCustomerAsync("Dana");
+        var sale = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 2)], cash.Id, 10m, noa.Id));
+
+        // Returns looks the receipt up and shows Noa. Before the refund is confirmed, Reports moves the sale to Dana.
+        var shown = await Refunds().FindSaleAsync(sale.ReceiptNumber);
+        Assert.Equal(noa.Id, shown.CustomerId);
+        await Sales().SetCustomerAsync(sale.SaleId, dana.Id);
+
+        var refused = await Assert.ThrowsAsync<PosException>(() => Refunds().RefundAsync(
+            new RefundRequest(shown.SaleId, [new(shown.Lines[0].SaleItemId, 1)], account.Id, null, CustomerId: shown.CustomerId)));
+        Assert.Contains("was changed after it was looked up", refused.Message);
+        Assert.Contains(sale.ReceiptNumber, refused.Message);
+        // A request that names nobody is not a way around it.
+        await Assert.ThrowsAsync<PosException>(() => Refunds().RefundAsync(
+            new RefundRequest(shown.SaleId, [new(shown.Lines[0].SaleItemId, 1)], account.Id, null)));
+
+        Assert.Equal(0m, await BalanceAsync(noa.Id));
+        Assert.Equal(0m, await BalanceAsync(dana.Id));
+        await using (var db = DbFactory.CreateDbContext())
+        {
+            Assert.Equal(0, await db.Refunds.CountAsync());
+            Assert.Equal(0, await db.CustomerTransactions.CountAsync());
+        }
+
+        // Looked up again, the receipt shows Dana, and the refund is hers.
+        var again = await Refunds().FindSaleAsync(sale.ReceiptNumber);
+        Assert.Equal("Dana", again.CustomerName);
+        var refund = await Refunds().RefundAsync(
+            new RefundRequest(again.SaleId, [new(again.Lines[0].SaleItemId, 1)], account.Id, null, CustomerId: again.CustomerId));
+        Assert.Equal("Dana", refund.CustomerName);
+        Assert.Equal(-2.00m, await BalanceAsync(dana.Id));
+        Assert.Equal(0m, await BalanceAsync(noa.Id));
+    }
+
+    [PostgresFact]
+    public async Task A_cash_refund_does_not_depend_on_who_the_customer_is()
+    {
+        var (coke, cash, _) = await FixturesAsync();
+        var noa = await NewCustomerAsync("Noa");
+        var dana = await NewCustomerAsync("Dana");
+        var sale = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 2)], cash.Id, 10m, noa.Id));
+
+        var shown = await Refunds().FindSaleAsync(sale.ReceiptNumber);
+        await Sales().SetCustomerAsync(sale.SaleId, dana.Id);
+
+        // No account is touched, so the customer having changed since the look-up does not matter.
+        var refund = await Refunds().RefundAsync(
+            new RefundRequest(shown.SaleId, [new(shown.Lines[0].SaleItemId, 1)], cash.Id, null, CustomerId: shown.CustomerId));
+        Assert.Equal(2.00m, refund.Total);
+        Assert.Equal(0m, await BalanceAsync(noa.Id));
+        Assert.Equal(0m, await BalanceAsync(dana.Id));
+    }
+
+    [PostgresFact]
+    public async Task The_returns_screen_refunds_to_the_account_it_showed_and_says_so_when_the_customer_was_changed()
+    {
+        var (coke, cash, _) = await FixturesAsync();
+        var noa = await NewCustomerAsync("Noa");
+        var dana = await NewCustomerAsync("Dana");
+        var sale = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 2)], cash.Id, 10m, noa.Id));
+
+        var screen = new ReturnsViewModel(Refunds(), new PaymentService(DbFactory), NullLogger.Instance) { ReceiptText = sale.ReceiptNumber };
+        CompletedRefund? done = null;
+        screen.Completed += (_, refund) => done = refund;
+
+        async Task OneCokeToTheAccountAsync()
+        {
+            await screen.FindCommand.ExecuteAsync(null);
+            screen.SelectMethodCommand.Execute(screen.Methods.Single(m => m.Method.Kind == PaymentKind.Account));
+            screen.Lines[0].Quantity = 1;
+        }
+
+        await OneCokeToTheAccountAsync();
+        Assert.Equal("Noa", screen.Sale!.CustomerName);
+
+        // The cashier is looking at "customer Noa" when Reports, on another register, moves the sale to Dana.
+        await Sales().SetCustomerAsync(sale.SaleId, dana.Id);
+        await screen.CompleteCommand.ExecuteAsync(null);
+
+        Assert.Null(done);
+        Assert.Contains("look the receipt up again", screen.ErrorMessage);
+        Assert.False(screen.IsBusy);
+        Assert.Equal(0m, await BalanceAsync(noa.Id));
+        Assert.Equal(0m, await BalanceAsync(dana.Id));
+
+        // Back, and the same receipt again: now the screen shows Dana and the refund goes to her.
+        screen.BackCommand.Execute(null);
+        await OneCokeToTheAccountAsync();
+        Assert.Equal("Dana", screen.Sale!.CustomerName);
+        await screen.CompleteCommand.ExecuteAsync(null);
+
+        Assert.Equal("Dana", done!.CustomerName);
+        Assert.Equal(-2.00m, await BalanceAsync(dana.Id));
+        Assert.Equal(0m, await BalanceAsync(noa.Id));
+    }
+
+    [PostgresFact]
+    public async Task The_sales_list_marks_only_the_sales_that_are_on_an_account()
+    {
+        var (coke, cash, account) = await FixturesAsync();
+        var noa = await NewCustomerAsync("Noa");
+        var dana = await NewCustomerAsync("Dana");
+
+        var nobodys = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 1)], cash.Id, 10m));
+        var named = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 1)], cash.Id, 10m, noa.Id));
+        var charged = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 1)], account.Id, null, noa.Id));
+        var credited = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 2)], cash.Id, 10m, dana.Id));
+        var cashBack = await Sales().CompleteSaleAsync(new CompleteSaleRequest([L(coke, 2)], cash.Id, 10m, dana.Id));
+
+        async Task ReturnOneAsync(string receipt, PaymentMethod method)
+        {
+            var found = await Refunds().FindSaleAsync(receipt);
+            await Refunds().RefundAsync(new RefundRequest(found.SaleId, [new(found.Lines[0].SaleItemId, 1)], method.Id, null, CustomerId: found.CustomerId));
+        }
+        await ReturnOneAsync(credited.ReceiptNumber, account);
+        await ReturnOneAsync(cashBack.ReceiptNumber, cash);
+
+        var list = (await Reports().GetSalesAsync(DateTime.Today, DateTime.Today.AddDays(1))).ToDictionary(s => s.ReceiptNumber, s => s.OnAnAccount);
+
+        Assert.Equal(5, list.Count);
+        Assert.False(list[nobodys.ReceiptNumber]);
+        Assert.False(list[named.ReceiptNumber]);
+        Assert.True(list[charged.ReceiptNumber]);   // charged to Noa's account
+        Assert.True(list[credited.ReceiptNumber]);  // a return of it was credited to Dana's account
+        Assert.False(list[cashBack.ReceiptNumber]); // returned for cash: no account knows of it
+
+        // The service goes by the same rule as the list.
+        foreach (var (sale, locked) in new[] { (named, false), (charged, true), (credited, true), (cashBack, false) })
+        {
+            var other = sale == named || sale == charged ? dana : noa;
+            if (locked)
+                await Assert.ThrowsAsync<PosException>(() => Sales().SetCustomerAsync(sale.SaleId, other.Id));
+            else
+                await Sales().SetCustomerAsync(sale.SaleId, other.Id);
+        }
     }
 }

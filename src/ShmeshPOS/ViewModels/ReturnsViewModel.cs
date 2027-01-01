@@ -171,7 +171,7 @@ public partial class ReturnsViewModel(IRefundService refunds, IPaymentService pa
         {
             var request = new RefundRequest(Sale.SaleId,
                 Lines.Where(l => l.Quantity > 0).Select(l => new RefundLineRequest(l.Line.SaleItemId, l.Quantity)).ToList(),
-                Method.Method.Id, Reason);
+                Method.Method.Id, Reason, CustomerId: Sale.CustomerId);
             Completed?.Invoke(this, await refunds.RefundAsync(request));
         }
         catch (PosException ex)
